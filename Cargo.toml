@@ -1,6 +1,6 @@
 [package]
 name = "lazippy"
-version = "0.1.0"
+version = "0.0.1"
 edition = "2021"
 description = "Pure-Rust LZMA (Lempel-Ziv-Markov chain Algorithm), part of the 8z umbrella"
 license = "Zlib"
