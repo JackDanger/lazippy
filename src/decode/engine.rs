@@ -99,9 +99,10 @@ impl Engine {
         self.state < LIT_STATES
     }
 
-    /// Rewind the literal-context position (LZMA2 dictionary resets).
-    pub(crate) fn reset_position(&mut self) {
-        self.global_pos = 0;
+    /// Sync the literal-context position with the walker's window position
+    /// (LZMA2 dict resets, uncompressed chunks, and fresh props engines).
+    pub(crate) fn set_window_pos(&mut self, pos: usize) {
+        self.global_pos = pos as u64;
     }
 
     /// Reset the whole probability model, state and reps — the LZMA2
