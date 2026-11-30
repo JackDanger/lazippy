@@ -97,6 +97,46 @@ impl Engine {
         self.state < LIT_STATES
     }
 
+    /// Reset the whole probability model, state and reps — the LZMA2
+    /// "reset state" chunk semantics (probability tables are re-initialized
+    /// in place; allocations are reused).
+    pub(crate) fn reset(&mut self) {
+        self.state = 0;
+        self.reps = [0; REPS];
+        self.end_marker = false;
+        for probs in self.is_match.iter_mut().flat_map(|row| row.iter_mut()) {
+            *probs = PROB_INIT;
+        }
+        for probs in self
+            .is_rep
+            .iter_mut()
+            .chain(self.is_rep0.iter_mut())
+            .chain(self.is_rep1.iter_mut())
+            .chain(self.is_rep2.iter_mut())
+        {
+            *probs = PROB_INIT;
+        }
+        for row in self.is_rep0_long.iter_mut() {
+            for p in row.iter_mut() {
+                *p = PROB_INIT;
+            }
+        }
+        for row in self.dist_slots.iter_mut() {
+            for p in row.iter_mut() {
+                *p = PROB_INIT;
+            }
+        }
+        self.dist_special = fresh();
+        self.dist_align = fresh();
+        self.len.reset();
+        self.rep_len.reset();
+        for row in self.literal_probs.as_chunks_mut::<0x300>().0.iter_mut() {
+            for p in row.iter_mut() {
+                *p = PROB_INIT;
+            }
+        }
+    }
+
     fn update_literal_state(&mut self) {
         self.state = if self.state <= 3 {
             0
@@ -330,6 +370,13 @@ impl LengthCoder {
         }
     }
 
+    fn reset(&mut self) {
+        self.choice = fresh();
+        self.low = fresh2();
+        self.mid = fresh2();
+        self.high = fresh();
+    }
+
     fn decode(&mut self, pos_state: usize, rc: &mut RangeDecoder) -> u32 {
         if rc.decode_bit(&mut self.choice[0]) == 0 {
             return rc.decode_bit_tree(&mut self.low[pos_state]) + MATCH_LEN_MIN as u32;
@@ -359,7 +406,8 @@ fn dist_state_for(len: u32) -> usize {
 /// Literal sub-coder index: `(prev_byte >> (8 - lc)) | ((pos & lp_mask) << lc)`.
 #[inline(always)]
 fn literal_sub_index(prev: u8, pos: usize, lp_mask: usize, lc_bits: u8) -> usize {
-    let low = (prev >> (8 - lc_bits)) as usize;
+    // Widen first: with lc = 0 the shift is 8, which overflows a u8.
+    let low = (prev as u32 >> (8 - lc_bits as u32)) as usize;
     let high = (pos & lp_mask) << lc_bits;
     low + high
 }

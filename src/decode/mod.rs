@@ -6,6 +6,7 @@
 pub mod dict;
 pub mod engine;
 pub mod header;
+pub mod lzma2;
 
 use engine::Engine;
 
