@@ -406,7 +406,8 @@ fn dist_state_for(len: u32) -> usize {
 /// Literal sub-coder index: `(prev_byte >> (8 - lc)) | ((pos & lp_mask) << lc)`.
 #[inline(always)]
 fn literal_sub_index(prev: u8, pos: usize, lp_mask: usize, lc_bits: u8) -> usize {
-    let low = (prev >> (8 - lc_bits)) as usize;
+    // Widen first: with lc = 0 the shift is 8, which overflows a u8.
+    let low = (prev as u32 >> (8 - lc_bits as u32)) as usize;
     let high = (pos & lp_mask) << lc_bits;
     low + high
 }
