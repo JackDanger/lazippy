@@ -20,22 +20,20 @@
 //! (and the `lzma-rust2` Phase-1 backend) already implement; the phrasing is
 //! lazippy's own.
 
+pub mod streaming;
+
 mod engine;
 mod mf;
 
 use crate::error::{LazippyError, LazippyResult};
-use crate::range_coder::encoder::RangeEncoder;
 
-use engine::Engine;
-use mf::MatchFinder;
+pub use streaming::{StreamingLzmaEncoder, SubStream};
 
 /// Greedy-parse "nice length": stop extending/searching once a match is this
 /// long.
-const NICE_LEN: usize = 96;
+pub const NICE_LEN: usize = 96;
 /// Hash-chain walk depth per position (the quality-vs-time knob).
-const CHAIN_DEPTH: usize = 96;
-/// LZMA match-length minimum (stream constant).
-const MATCH_LEN_MIN: usize = 2;
+pub const CHAIN_DEPTH: usize = 96;
 
 /// Compress `input` into a full `.lzma` stream with the 13-byte header.
 ///
@@ -109,12 +107,11 @@ fn validate_dict_size(dict_size: u32) -> LazippyResult<u32> {
     Ok(dict_size)
 }
 
-/// The greedy parse. Returns the raw stream bytes.
+/// The greedy one-shot parse over the streaming encoder.
 ///
-/// For every position: extend the hash chains, take the longest fresh match
-/// from them, measure the best match against the four most-recent distances,
-/// and pick greedily — rep on ties, fresh match when strictly longer, the
-/// short rep for a lone equal byte at rep0, otherwise a literal.
+/// [`StreamingLzmaEncoder`] owns the greedy loop (see [`streaming`]): the
+/// one-shot shape is one full push plus a flush, so both paths share one
+/// code base and stay byte-identical by construction.
 fn encode_stream(
     input: &[u8],
     lc: u32,
@@ -123,82 +120,14 @@ fn encode_stream(
     dict_size: u32,
     end_marker: bool,
 ) -> LazippyResult<Vec<u8>> {
-    let trace = std::env::var_os("LAZIPPY_TRACE").is_some();
-    let mut engine = Engine::new(lc, lp, pb)?;
-    let mut mf = MatchFinder::new(input, dict_size as usize, NICE_LEN, CHAIN_DEPTH);
-    let mut out = Vec::new();
-    {
-        let mut rc = RangeEncoder::new(&mut out);
-
-        while (engine.encode_pos() as usize) < input.len() {
-            let pos = engine.encode_pos() as usize;
-            let pos_state = engine.pos_state();
-            mf.insert_up_to(pos);
-
-            // Fresh longest match from the hash chains…
-            let new_match = mf.find(pos);
-
-            // …versus the best match against the four recent distances.
-            let mut best_rep = usize::MAX;
-            let mut best_rep_len = 0usize;
-            for (i, &r) in engine.reps().iter().enumerate() {
-                let r = r as usize;
-                if r < pos {
-                    let len = match_len(input, pos, pos - r - 1);
-                    if len >= MATCH_LEN_MIN && len > best_rep_len {
-                        best_rep_len = len;
-                        best_rep = i;
-                    }
-                }
-            }
-
-            if best_rep_len > 0 && best_rep_len >= new_match.map_or(0, |(l, _)| l) {
-                if trace {
-                    eprintln!("[enc] pos {pos} rep{best_rep} len {best_rep_len}");
-                }
-                engine.encode_rep_match(&mut rc, best_rep, best_rep_len, pos_state);
-            } else if let Some((len, d)) = new_match {
-                if trace {
-                    eprintln!("[enc] pos {pos} match d {d} len {len}");
-                }
-                engine.encode_match(&mut rc, d, len, pos_state);
-            } else {
-                let rep0 = engine.reps()[0] as usize;
-                if rep0 < pos && input[pos] == input[pos - rep0 - 1] {
-                    if trace {
-                        eprintln!("[enc] pos {pos} short rep");
-                    }
-                    engine.encode_rep_match(&mut rc, 0, 1, pos_state);
-                } else {
-                    if trace {
-                        eprintln!("[enc] pos {pos} literal {:x}", input[pos]);
-                    }
-                    let prev = if pos > 0 { input[pos - 1] } else { 0 };
-                    let mbyte = if rep0 < pos { input[pos - rep0 - 1] } else { 0 };
-                    engine.encode_literal(&mut rc, prev, input[pos], mbyte);
-                }
-            }
-        }
-
-        if end_marker {
-            engine.encode_end_marker(&mut rc);
-        }
-        rc.finish();
-    }
-    Ok(out)
-}
-
-/// Match `input[pos..]` against `input[cand..]` (cand < pos), capped by the
-/// input end and the LZMA match-length maximum. A match may run past the
-/// candidate; the decoder's overlapping copy reproduces the same bytes.
-#[inline]
-fn match_len(input: &[u8], pos: usize, cand: usize) -> usize {
-    let max = (input.len() - pos).min(engine::MAX_ENCODE_LEN);
-    let mut len = 0usize;
-    while len < max && input[pos + len] == input[cand + len] {
-        len += 1;
-    }
-    len
+    let mut enc = StreamingLzmaEncoder::new(lc, lp, pb, dict_size, NICE_LEN, CHAIN_DEPTH)?;
+    enc.push_input(input);
+    let (_, tail) = enc.finish_with_marker(end_marker)?;
+    Ok(tail
+        .into_iter()
+        .next()
+        .map(|s| s.packed)
+        .unwrap_or_default())
 }
 
 #[cfg(test)]

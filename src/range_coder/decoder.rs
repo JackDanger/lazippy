@@ -465,20 +465,18 @@ mod tests {
         // commits only the low `count` bits of `value`, so the round's
         // expected decode result is `value` masked to those bits.
         let mut script: Vec<(u32, u32)> = Vec::new();
-        let mut out = Vec::new();
-        {
-            let mut enc = RangeEncoder::new(&mut out);
-            let mut state: u64 = 0x1234_5678_9ABC_DEF0;
-            for _ in 0..128 {
-                let count = 1 + next(&mut state) % 32;
-                let value = next(&mut state);
-                enc.encode_direct_bits(value, count);
-                let expected = value & (u32::MAX >> (32 - count));
-                script.push((count, expected));
-            }
-            enc.finish();
+        let mut enc = RangeEncoder::new();
+        let mut state: u64 = 0x1234_5678_9ABC_DEF0;
+        for _ in 0..128 {
+            let count = 1 + next(&mut state) % 32;
+            let value = next(&mut state);
+            enc.encode_direct_bits(value, count);
+            let expected = value & (u32::MAX >> (32 - count));
+            script.push((count, expected));
         }
+        enc.finish();
 
+        let out = enc.take_output();
         let mut real = RangeDecoder::new(&out).unwrap();
         let mut portable = RangeDecoder::new(&out).unwrap();
         for &(count, expected) in &script {

@@ -145,6 +145,14 @@ impl Engine {
         self.encode_pos
     }
 
+    /// Move the context position without encoding anything — the LZMA2
+    /// uncompressed-chunk semantics: raw bytes advance the pos-state and
+    /// literal contexts (`processedPos` in the reference decoder) while the
+    /// probability model, state machine, and reps stay untouched.
+    pub(crate) fn set_window_pos(&mut self, pos: u64) {
+        self.encode_pos = pos;
+    }
+
     /// The most-recent match distances, 0-based.
     pub(crate) fn reps(&self) -> [u32; REPS] {
         self.reps
