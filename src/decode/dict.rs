@@ -1,10 +1,15 @@
 //! LZMA sliding-window dictionary (native).
 //!
-//! Ring-buffer window over the last `size` bytes plus the exact-size output
-//! the caller accumulates. Matches against the window replicate LZMA
-//! semantics: `dist` counts 1-based backwards (`dist == 0` is the byte just
-//! written), overlapping copies behave as RLE just like the reference
-//! decoder.
+//! Ring-buffer window over the last `size` bytes. Matches against the window
+//! replicate LZMA semantics: `dist` counts 1-based backwards (`dist == 0` is
+//! the byte just written), overlapping copies behave as RLE just like the
+//! reference decoder. Writes go into the window once; the bytes decoded since
+//! the last flush point are copied to `output` in one tail copy per call, so
+//! a match never pays for two per-source copies (`output` + ring).
+//!
+//! `get_byte(dist)` is 1-based (`dist == 0` is the previous byte) and reads
+//! before the first real byte as zeros, matching the reference decoder's
+//! tolerance.
 
 use crate::error::{LazippyError, LazippyResult};
 
@@ -15,6 +20,11 @@ pub struct Dict {
     pos: usize,
     /// Number of valid bytes in the window (capped at `size`).
     full: usize,
+    /// Start of the not-yet-flushed-to-`output` region (`buf[start..pos]`).
+    start: usize,
+    /// Cache of the most recent window byte (the literal-context context
+    /// byte). Never set when the window was empty, matching `get_byte(0)`.
+    last_byte: u8,
 }
 
 impl Dict {
@@ -24,6 +34,8 @@ impl Dict {
             buf: vec![0u8; size],
             pos: 0,
             full: 0,
+            start: 0,
+            last_byte: 0,
         }
     }
 
@@ -42,6 +54,9 @@ impl Dict {
     /// decoder's tolerance for reads before the first real byte.
     #[inline(always)]
     pub fn get_byte(&self, dist: usize) -> u8 {
+        if dist == 0 {
+            return self.last_byte;
+        }
         // (pos + size - dist - 1) mod size — valid whenever dist < full.
         let size = self.buf.len();
         let idx = if dist >= self.pos {
@@ -52,14 +67,33 @@ impl Dict {
         self.buf.get(idx).copied().unwrap_or(0)
     }
 
+    /// Copy the decoded bytes waiting in `buf[start..pos]` to `output`.
+    #[inline]
+    fn flush_tail(&mut self, output: &mut Vec<u8>) {
+        if self.start < self.pos {
+            output.extend_from_slice(&self.buf[self.start..self.pos]);
+            self.start = self.pos;
+        }
+    }
+
     /// Append a literal byte to the dictionary and output.
+    ///
+    /// Literals take the fast single-write path straight into `output` and
+    /// mark their ring slot as already flushed (`start == pos` after each
+    /// call), so a following match's tail flush never re-emits them.
+    #[inline(always)]
     pub fn push_literal(&mut self, byte: u8, output: &mut Vec<u8>) {
         self.buf[self.pos] = byte;
+        self.last_byte = byte;
+        let size = self.buf.len();
         self.pos += 1;
-        if self.pos == self.buf.len() {
+        if self.pos == size {
             self.pos = 0;
+            self.start = 0;
+        } else {
+            self.start = self.pos;
         }
-        self.full = (self.full + 1).min(self.buf.len());
+        self.full = (self.full + 1).min(size);
         output.push(byte);
     }
 
@@ -70,63 +104,69 @@ impl Dict {
     /// # Errors
     /// Returns [`LazippyError::RangeCoder`] when `dist` exceeds the bytes
     /// decoded so far (a corrupt stream claims data that was never written).
+    #[inline(always)]
     pub fn repeat(&mut self, dist: usize, len: usize, output: &mut Vec<u8>) -> LazippyResult<()> {
+        // The validation is one compare in the hot path; everything the
+        // error needs (message formatting, string building) stays out of
+        // line so this body stays small enough to keep inlined.
         if dist >= self.full {
-            return Err(LazippyError::range_coder(format!(
-                "distance {dist} exceeds available window ({})",
-                self.full
-            )));
+            return Err(Self::distance_error(dist, self.full));
         }
-        let size = self.buf.len();
-        let mut left = len;
+        self.repeat_copy(dist, len, output);
+        Ok(())
+    }
 
-        if dist < left {
+    /// The match copy itself (infallible: `dist < full` holds).
+    fn repeat_copy(&mut self, dist: usize, len: usize, output: &mut Vec<u8>) {
+        let size = self.buf.len();
+
+        if dist < len {
             // Overlapping copy — an RLE run. Each byte pushed becomes the
             // source of the next, so byte-wise semantics are required.
-            for _ in 0..left {
+            for _ in 0..len {
                 let b = self.get_byte(dist);
                 self.buf[self.pos] = b;
+                self.last_byte = b;
                 self.pos += 1;
                 if self.pos == size {
+                    self.flush_tail(output);
                     self.pos = 0;
+                    self.start = 0;
                 }
                 self.full = (self.full + 1).min(size);
-                output.push(b);
             }
         } else {
-            // Non-overlapping: chunk-copy in ring-friendly pieces.
+            // Non-overlapping: chunk-copy in ring-friendly pieces. Each piece
+            // is a single `copy_within` (memmove — LZ77 copies as-if from a
+            // snapshot, and with `dist >= len` the source can never bleed
+            // into the freshly written region).
+            let mut left = len;
             let mut back = self.back_index(dist);
             while left > 0 {
-                let run = left.min(size - back);
-                output.extend_from_slice(&self.buf[back..back + run]);
-
-                // Mirror the same bytes into the ring, honoring wrap on the
-                // destination side.
-                if self.pos + run <= size {
-                    self.buf.copy_within(back..back + run, self.pos);
-                    self.pos += run;
-                    if self.pos == size {
-                        self.pos = 0;
-                    }
-                } else {
-                    let first = size - self.pos;
-                    self.buf.copy_within(back..back + first, self.pos);
-                    let rest = run - first;
-                    let rest_back = back + first;
-                    let rest_back = if rest_back == size { 0 } else { rest_back };
-                    self.buf.copy_within(rest_back..rest_back + rest, 0);
-                    self.pos = rest;
-                }
-
+                let run = left.min(size - self.pos).min(size - back);
+                self.buf.copy_within(back..back + run, self.pos);
+                self.pos += run;
                 back += run;
+                left -= run;
+                self.last_byte = self.buf[self.pos - 1];
                 if back == size {
                     back = 0;
                 }
-                self.full = self.full.saturating_add(run).min(size);
-                left -= run;
+                if self.pos == size {
+                    self.flush_tail(output);
+                    self.pos = 0;
+                    self.start = 0;
+                }
             }
+            self.full = self.full.saturating_add(len).min(size);
         }
-        Ok(())
+        self.flush_tail(output);
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn distance_error(dist: usize, full: usize) -> LazippyError {
+        LazippyError::range_coder(format!("distance {dist} exceeds available window ({full})"))
     }
 
     /// Ring index of the byte `dist` bytes back (1-based), i.e. the byte
@@ -147,16 +187,18 @@ impl Dict {
         let mut consumed = 0usize;
         while consumed < bytes.len() {
             let run = (size - self.pos).min(bytes.len() - consumed);
-            let piece = &bytes[consumed..consumed + run];
-            self.buf[self.pos..self.pos + run].copy_from_slice(piece);
+            self.buf[self.pos..self.pos + run].copy_from_slice(&bytes[consumed..consumed + run]);
             self.pos += run;
-            if self.pos == size {
-                self.pos = 0;
-            }
             self.full = self.full.saturating_add(run).min(size);
-            output.extend_from_slice(piece);
             consumed += run;
+            self.last_byte = self.buf[self.pos - 1];
+            if self.pos == size {
+                self.flush_tail(output);
+                self.pos = 0;
+                self.start = 0;
+            }
         }
+        self.flush_tail(output);
     }
 }
 
@@ -229,5 +271,33 @@ mod tests {
         assert_eq!(d.get_byte(0), 18);
         assert_eq!(d.get_byte(1), 17);
         assert_eq!(d.get_byte(2), 7);
+    }
+
+    #[test]
+    fn repeat_paginated_flush_is_exact() {
+        // A repeat whose source and destination both wrap the ring, with
+        // unflushed literals pending before it — flush boundaries must slice
+        // the ring exactly and keep the tail read-only order intact.
+        let mut d = Dict::new(8);
+        let mut out = Vec::new();
+        for b in b"abcdef" {
+            d.push_literal(*b, &mut out);
+        }
+        // dist 5 → the source starts at ring index 0 ("abcde" spans the
+        // copy); the copy wraps, flushing mid-way.
+        d.repeat(5, 5, &mut out).unwrap();
+        assert_eq!(&out[6..], b"abcde");
+        // ring now holds c d e d e f a b (window of the last 8 written)
+        assert_eq!(d.get_byte(0), b'e');
+        assert_eq!(d.get_byte(1), b'd');
+        assert_eq!(d.get_byte(2), b'c');
+        assert_eq!(d.get_byte(3), b'b');
+        assert_eq!(d.get_byte(4), b'a');
+        assert_eq!(d.get_byte(5), b'f');
+        // …and one more byte through the flush boundary still round-trips.
+        d.push_literal(b'!', &mut out);
+        assert_eq!(d.get_byte(0), b'!');
+        assert_eq!(d.get_byte(1), b'e');
+        assert_eq!(d.get_byte(2), b'd');
     }
 }
