@@ -14,6 +14,14 @@ thiserror = "1"
 # Phase 2 will replace this with lazippy's own native range-coder implementation.
 lzma-rust2 = { version = "0.16", features = ["encoder"] }
 
+# Cross-checked against the lzma-rust2 reference backend's shipped asm:
+# `decode_direct_bits` reads straight from the input slice with the read
+# index clamped to the slice bounds and zero padding past the end, so the
+# symbol stream stays byte-exact with the portable per-bit loop.
+[features]
+default = ["optimization"]
+optimization = []
+
 [dev-dependencies]
 criterion = { version = "0.5", features = ["html_reports"] }
 
