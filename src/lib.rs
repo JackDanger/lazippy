@@ -1,9 +1,9 @@
 //! lazippy — Pure-Rust LZMA (Lempel-Ziv-Markov chain Algorithm), part of the 8z umbrella.
 //!
-//! Decoding is native (`decode`, `range_coder`); encoding still runs through
-//! the Phase-1 `lzma-rust2` wrapper (`encode`). A native encoder prototype
-//! (`enc`, range coder + greedy parse) lives alongside it, not wired into
-//! production; see STATUS.md.
+//! Decoding is native (`decode`, `range_coder`) and encoding now runs on the
+//! native path too: `enc` (range coder + greedy parse) backs `encode`, with
+//! the Phase-1 `lzma-rust2` wrapper (`encode`) kept as the fallback for
+//! regimes the native v1 explicitly rejects; see STATUS.md.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 

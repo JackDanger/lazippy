@@ -70,6 +70,15 @@ fn bench_encode_native(c: &mut Criterion) {
             black_box(buf.len())
         });
     });
+    // The production entry point (`crate::encode::encode_7z`, now backed by
+    // the native range-coder path): the A/B row against `encode_rust2` above
+    // is the wrapper→native delta through the real API.
+    group.bench_function("encode_7z", |b| {
+        b.iter(|| {
+            let (props, stream) = lazippy::encode::encode_7z(&sample, 1 << 23).expect("encode_7z");
+            black_box((props.len(), stream.len()))
+        });
+    });
     group.finish();
 }
 
