@@ -1,20 +1,21 @@
 # lazippy STATUS
 
-**Current focus:** Phase 1 wrapper complete (lzma-rust2 backend). Phase 2: native range-coder impl.
+**Current focus:** native decode path landed (range coder + literal/match decode + dictionary); native encode is next. Decode bench: v1 native 91 MB/s vs lzma-rust2's 117 MB/s on the 2 MB bench sample — v2 optimization targets the tree/rc inner loops.
 
 | Piece | Status |
 |---|---|
-| range coder | 🟡 (Phase 2, deferred) |
-| literal decoder | 🟡 (Phase 2, deferred) |
-| match decoder | 🟡 (Phase 2, deferred) |
-| dictionary | 🟡 (Phase 2, deferred) |
+| range decoder | ✅ (native, src/range_coder/decoder.rs) |
+| literal decoder | ✅ (native, engine.rs) |
+| match decoder | ✅ (native, engine.rs) |
+| dictionary | ✅ (ring window, decode/dict.rs) |
+| range-coder encoder | 🟡 (stub; wrapper still serves encode) |
 | header parsing | ✅ |
 | encoder (wrapper) | ✅ (lzma-rust2 backend) |
 | decoder (wrapper) | ✅ (lzma-rust2 backend) |
 | streaming | ⬜ |
 | oracle (round-trip) | ✅ |
-| decode bench | ⬜ |
-| encode bench | ⬜ |
+| decode bench | 🟡 (A/B vs rust2 wrapper in benches/decode.rs; native v2 pending) |
+| encode bench | ⬜ (wrapper) |
 | fuzz | ⬜ |
 
 **Phase 1 backend:** `lzma-rust2 v0.16` (pure-Rust LZMA encoder + decoder).
