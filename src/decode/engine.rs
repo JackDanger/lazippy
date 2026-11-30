@@ -59,7 +59,9 @@ pub(crate) struct Engine {
 
     len: LengthCoder,
     rep_len: LengthCoder,
-    literal_probs: Vec<u16>,
+    /// One fixed-size sub-coder row per `(lc, lp)` literal context; indexing
+    /// a `[u16; 0x300]` row keeps the tree walks' bounds checks constant.
+    literal_probs: Box<[[u16; 0x300]]>,
 }
 
 impl Engine {
@@ -89,7 +91,7 @@ impl Engine {
             dist_align: fresh(),
             len: LengthCoder::new(),
             rep_len: LengthCoder::new(),
-            literal_probs: vec![PROB_INIT; 0x300usize << (lc + lp)],
+            literal_probs: vec![[PROB_INIT; 0x300]; 1usize << (lc + lp)].into_boxed_slice(),
         })
     }
 
@@ -130,7 +132,7 @@ impl Engine {
         self.dist_align = fresh();
         self.len.reset();
         self.rep_len.reset();
-        for row in self.literal_probs.as_chunks_mut::<0x300>().0.iter_mut() {
+        for row in self.literal_probs.iter_mut() {
             for p in row.iter_mut() {
                 *p = PROB_INIT;
             }
@@ -228,15 +230,14 @@ impl Engine {
             self.lp_mask as usize,
             self.lc_bits,
         );
-        let base = sub * 0x300;
         let in_literal_state = self.state_is_literal();
         let reps0 = self.reps[0];
-        let probs = &mut self.literal_probs[base..base + 0x300];
+        let probs = &mut self.literal_probs[sub];
 
-        let mut symbol = 1usize;
+        let mut symbol = 1u32;
         if in_literal_state {
             while symbol < 0x100 {
-                symbol = (symbol << 1) | rc.decode_bit(&mut probs[symbol]) as usize;
+                symbol = (symbol << 1) | rc.decode_bit(&mut probs[symbol as usize]);
             }
         } else {
             let mut match_byte = dict.get_byte(reps0 as usize) as u32;
@@ -244,8 +245,8 @@ impl Engine {
             while symbol < 0x100 {
                 match_byte <<= 1;
                 let match_bit = match_byte & offset;
-                let bit = rc.decode_bit(&mut probs[(offset + match_bit + symbol as u32) as usize]);
-                symbol = (symbol << 1) | bit as usize;
+                let bit = rc.decode_bit(&mut probs[(offset + match_bit + symbol) as usize]);
+                symbol = (symbol << 1) | bit;
                 offset &= (0u32.wrapping_sub(bit)) ^ !match_bit;
             }
         }
