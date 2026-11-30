@@ -223,6 +223,7 @@ impl Engine {
         Ok(())
     }
 
+    #[inline(always)]
     fn decode_literal(&mut self, rc: &mut RangeDecoder, dict: &mut Dict, out: &mut Vec<u8>) {
         let sub = literal_sub_index(
             dict.get_byte(0),
@@ -256,6 +257,7 @@ impl Engine {
         self.update_literal_state();
     }
 
+    #[inline(always)]
     fn decode_match(
         &mut self,
         rc: &mut RangeDecoder,
@@ -273,20 +275,20 @@ impl Engine {
         let dist_state = dist_state_for(len);
         let slot = rc.decode_bit_tree(&mut self.dist_slots[dist_state]);
 
-        let mut dist: u64;
+        let mut dist: u32;
         if (slot as usize) < DIST_MODEL_START {
-            dist = slot as u64;
+            dist = slot;
         } else {
             let limit = (slot >> 1) - 1;
-            dist = (2 | (slot & 1) as u64) << limit;
+            dist = (2 | (slot & 1)) << limit;
             let column = slot as usize - DIST_MODEL_START;
             if (slot as usize) < DIST_MODEL_END {
                 let lo = DIST_SPECIAL_INDEX[column];
                 let hi = DIST_SPECIAL_END[column];
-                dist += rc.decode_reverse_bit_tree(&mut self.dist_special[lo..hi]) as u64;
+                dist += rc.decode_reverse_bit_tree(&mut self.dist_special[lo..hi]);
             } else {
-                dist += (rc.decode_direct_bits(limit - ALIGN_BITS as u32) as u64) << ALIGN_BITS;
-                dist += rc.decode_reverse_bit_tree(&mut self.dist_align) as u64;
+                dist += (rc.decode_direct_bits(limit - ALIGN_BITS as u32)) << ALIGN_BITS;
+                dist += rc.decode_reverse_bit_tree(&mut self.dist_align);
             }
         }
 
@@ -303,13 +305,14 @@ impl Engine {
             }
             return Ok(());
         }
-        self.reps[0] = dist as u32;
-        let dist_us = self.reps[0] as usize;
+        self.reps[0] = dist;
+        let dist_us = dist as usize;
         dict.repeat(dist_us, len as usize, out)?;
         self.global_pos += len as u64;
         Ok(())
     }
 
+    #[inline(always)]
     fn decode_rep_match(
         &mut self,
         rc: &mut RangeDecoder,
