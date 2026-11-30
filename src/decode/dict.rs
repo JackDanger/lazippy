@@ -139,6 +139,25 @@ impl Dict {
             self.pos - dist - 1
         }
     }
+
+    /// Append raw bytes (an LZMA2 uncompressed chunk) to the window and the
+    /// output, mirroring the reference decoder's `copy_uncompressed`.
+    pub fn copy_slice(&mut self, bytes: &[u8], output: &mut Vec<u8>) {
+        let size = self.buf.len();
+        let mut consumed = 0usize;
+        while consumed < bytes.len() {
+            let run = (size - self.pos).min(bytes.len() - consumed);
+            let piece = &bytes[consumed..consumed + run];
+            self.buf[self.pos..self.pos + run].copy_from_slice(piece);
+            self.pos += run;
+            if self.pos == size {
+                self.pos = 0;
+            }
+            self.full = self.full.saturating_add(run).min(size);
+            output.extend_from_slice(piece);
+            consumed += run;
+        }
+    }
 }
 
 #[cfg(test)]

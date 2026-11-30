@@ -97,6 +97,46 @@ impl Engine {
         self.state < LIT_STATES
     }
 
+    /// Reset the whole probability model, state and reps — the LZMA2
+    /// "reset state" chunk semantics (probability tables are re-initialized
+    /// in place; allocations are reused).
+    pub(crate) fn reset(&mut self) {
+        self.state = 0;
+        self.reps = [0; REPS];
+        self.end_marker = false;
+        for probs in self.is_match.iter_mut().flat_map(|row| row.iter_mut()) {
+            *probs = PROB_INIT;
+        }
+        for probs in self
+            .is_rep
+            .iter_mut()
+            .chain(self.is_rep0.iter_mut())
+            .chain(self.is_rep1.iter_mut())
+            .chain(self.is_rep2.iter_mut())
+        {
+            *probs = PROB_INIT;
+        }
+        for row in self.is_rep0_long.iter_mut() {
+            for p in row.iter_mut() {
+                *p = PROB_INIT;
+            }
+        }
+        for row in self.dist_slots.iter_mut() {
+            for p in row.iter_mut() {
+                *p = PROB_INIT;
+            }
+        }
+        self.dist_special = fresh();
+        self.dist_align = fresh();
+        self.len.reset();
+        self.rep_len.reset();
+        for row in self.literal_probs.as_chunks_mut::<0x300>().0.iter_mut() {
+            for p in row.iter_mut() {
+                *p = PROB_INIT;
+            }
+        }
+    }
+
     fn update_literal_state(&mut self) {
         self.state = if self.state <= 3 {
             0
@@ -328,6 +368,13 @@ impl LengthCoder {
             mid: fresh2(),
             high: fresh(),
         }
+    }
+
+    fn reset(&mut self) {
+        self.choice = fresh();
+        self.low = fresh2();
+        self.mid = fresh2();
+        self.high = fresh();
     }
 
     fn decode(&mut self, pos_state: usize, rc: &mut RangeDecoder) -> u32 {
