@@ -19,22 +19,34 @@
 const MOVE_BITS: u32 = 5;
 
 /// Writes LZMA range-coder bits and drives the probability model.
-pub struct RangeEncoder<'a> {
-    out: &'a mut Vec<u8>,
+///
+/// The output is owned: a fresh encoder emits the whole stream into its own
+/// buffer, and [`RangeEncoder::take_output`] hands it to the caller (used
+/// once, at flush time — the carry-deferral cache must be finished first, or
+/// a pending carry would be lost).
+pub struct RangeEncoder {
+    out: Vec<u8>,
     low: u64,
     range: u32,
     cache_size: u32,
     cache: u8,
 }
 
-impl<'a> RangeEncoder<'a> {
+impl Default for RangeEncoder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl RangeEncoder {
     /// Initialize the encoder at the start of a raw LZMA stream.
     ///
-    /// The output vector must be empty (the stream prologue is emitted through
-    /// the carry cache as bits are encoded and flushed).
-    pub fn new(out: &'a mut Vec<u8>) -> Self {
+    /// The stream prologue is emitted through the carry cache as bits are
+    /// encoded and flushed, so an owned buffer starts empty and the first
+    /// stream byte is always `0x00`.
+    pub fn new() -> Self {
         Self {
-            out,
+            out: Vec::new(),
             low: 0,
             range: 0xFFFF_FFFF,
             cache_size: 1,
@@ -45,6 +57,18 @@ impl<'a> RangeEncoder<'a> {
     /// Number of bytes written so far.
     pub fn written(&self) -> usize {
         self.out.len()
+    }
+
+    /// The bytes written so far (borrowed, for size accounting).
+    pub fn stream(&self) -> &[u8] {
+        &self.out
+    }
+
+    /// Take the written bytes. Call only after [`RangeEncoder::finish`] (or
+    /// on a fresh encoder): mid-stream, a pending carry in the deferral cache
+    /// may still need to be added into already-written bytes.
+    pub fn take_output(&mut self) -> Vec<u8> {
+        std::mem::take(&mut self.out)
     }
 
     /// Move the top byte of `low` into the output, deferring carries by one
@@ -160,12 +184,12 @@ mod tests {
     #[test]
     fn bit_tree_round_trip_through_own_decoder() {
         let mut probs = [PROB_INIT; 8];
-        let mut out = Vec::new();
-        {
-            let mut enc = RangeEncoder::new(&mut out);
+        let out = {
+            let mut enc = RangeEncoder::new();
             enc.encode_bit_tree(&mut probs, 0b101);
             enc.finish();
-        }
+            enc.take_output()
+        };
         let mut dec = RangeDecoder::new(&out).unwrap();
         let val = dec.decode_bit_tree(&mut probs);
         assert_eq!(val, 0b101);
@@ -176,12 +200,12 @@ mod tests {
         // With code 0 chosen throughout (literal-free, zero symbols), the
         // stream must start 00 00 00 00 00 — a decoder initialized from this
         // must read direct bits as zeros.
-        let mut out = Vec::new();
-        {
-            let mut enc = RangeEncoder::new(&mut out);
+        let out = {
+            let mut enc = RangeEncoder::new();
             enc.encode_direct_bits(0, 4);
             enc.finish();
-        }
+            enc.take_output()
+        };
         assert_eq!(out[0], 0x00);
         // Not asserting the code bytes here (deferred carries evolve them);
         // decoding from this stream is the real check.
@@ -192,12 +216,12 @@ mod tests {
     #[test]
     fn reverse_bit_tree_round_trip() {
         let mut probs = [PROB_INIT; 16];
-        let mut out = Vec::new();
-        {
-            let mut enc = RangeEncoder::new(&mut out);
+        let out = {
+            let mut enc = RangeEncoder::new();
             enc.encode_reverse_bit_tree(&mut probs, 0b1101);
             enc.finish();
-        }
+            enc.take_output()
+        };
         let mut dec = RangeDecoder::new(&out).unwrap();
         let val = dec.decode_reverse_bit_tree(&mut probs);
         assert_eq!(val, 0b1101);
@@ -205,11 +229,11 @@ mod tests {
 
     #[test]
     fn finish_emits_five_trailing_bytes() {
-        let mut out = Vec::new();
-        {
-            let mut enc = RangeEncoder::new(&mut out);
+        let out = {
+            let mut enc = RangeEncoder::new();
             enc.finish();
-        }
+            enc.take_output()
+        };
         assert_eq!(out.len(), 5);
         assert_eq!(out[0], 0x00);
     }
