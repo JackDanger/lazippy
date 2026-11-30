@@ -22,6 +22,9 @@ pub struct Dict {
     full: usize,
     /// Start of the not-yet-flushed-to-`output` region (`buf[start..pos]`).
     start: usize,
+    /// Cache of the most recent window byte (the literal-context context
+    /// byte). Never set when the window was empty, matching `get_byte(0)`.
+    last_byte: u8,
 }
 
 impl Dict {
@@ -32,6 +35,7 @@ impl Dict {
             pos: 0,
             full: 0,
             start: 0,
+            last_byte: 0,
         }
     }
 
@@ -50,6 +54,9 @@ impl Dict {
     /// decoder's tolerance for reads before the first real byte.
     #[inline(always)]
     pub fn get_byte(&self, dist: usize) -> u8 {
+        if dist == 0 {
+            return self.last_byte;
+        }
         // (pos + size - dist - 1) mod size — valid whenever dist < full.
         let size = self.buf.len();
         let idx = if dist >= self.pos {
@@ -70,16 +77,24 @@ impl Dict {
     }
 
     /// Append a literal byte to the dictionary and output.
+    ///
+    /// Literals take the fast single-write path straight into `output` and
+    /// mark their ring slot as already flushed (`start == pos` after each
+    /// call), so a following match's tail flush never re-emits them.
+    #[inline(always)]
     pub fn push_literal(&mut self, byte: u8, output: &mut Vec<u8>) {
         self.buf[self.pos] = byte;
+        self.last_byte = byte;
+        let size = self.buf.len();
         self.pos += 1;
-        if self.pos == self.buf.len() {
-            self.flush_tail(output);
+        if self.pos == size {
             self.pos = 0;
             self.start = 0;
+        } else {
+            self.start = self.pos;
         }
-        self.full = (self.full + 1).min(self.buf.len());
-        self.flush_tail(output);
+        self.full = (self.full + 1).min(size);
+        output.push(byte);
     }
 
     /// Copy `length` bytes from `dist` bytes back to the output, advancing
@@ -104,6 +119,7 @@ impl Dict {
             for _ in 0..len {
                 let b = self.get_byte(dist);
                 self.buf[self.pos] = b;
+                self.last_byte = b;
                 self.pos += 1;
                 if self.pos == size {
                     self.flush_tail(output);
@@ -125,6 +141,7 @@ impl Dict {
                 self.pos += run;
                 back += run;
                 left -= run;
+                self.last_byte = self.buf[self.pos - 1];
                 if back == size {
                     back = 0;
                 }
@@ -162,6 +179,7 @@ impl Dict {
             self.pos += run;
             self.full = self.full.saturating_add(run).min(size);
             consumed += run;
+            self.last_byte = self.buf[self.pos - 1];
             if self.pos == size {
                 self.flush_tail(output);
                 self.pos = 0;

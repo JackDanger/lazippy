@@ -381,6 +381,9 @@ impl LengthCoder {
         self.high = fresh();
     }
 
+    /// Length + position decode, called once per match — kept inline so the
+    /// range-coder state stays in registers across the tree walks.
+    #[inline(always)]
     fn decode(&mut self, pos_state: usize, rc: &mut RangeDecoder) -> u32 {
         if rc.decode_bit(&mut self.choice[0]) == 0 {
             return rc.decode_bit_tree(&mut self.low[pos_state]) + MATCH_LEN_MIN as u32;
