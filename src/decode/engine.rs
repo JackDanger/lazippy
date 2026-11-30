@@ -1,0 +1,373 @@
+//! Native LZMA decode engine: the state machine, literal decoder, match
+//! decoder, and length/position decoders that together replace the
+//! `lzma-rust2` decode wrapper (Phase 2).
+//!
+//! Probability-update rules, state transitions, and distance math are ported
+//! one-to-one from the proven reference decoder semantics (the `lzma-rust2`
+//! /LZMA SDK rules 7zippy has oracle-tested since Phase 1), while the hot
+//! path reads a raw byte slice and fills an exact-capacity output vector —
+//! no `Read`/`Write` trait layer, no generic plumbing.
+
+use super::dict::Dict;
+use crate::error::{LazippyError, LazippyResult};
+use crate::range_coder::decoder::RangeDecoder;
+use crate::range_coder::decoder::PROB_INIT;
+
+pub(crate) const STATES: usize = 12;
+const LIT_STATES: u8 = 7;
+pub(crate) const POS_STATES_MAX: usize = 16;
+const LOW_SYMBOLS: usize = 1 << 3;
+const MID_SYMBOLS: usize = 1 << 3;
+const HIGH_SYMBOLS: usize = 1 << 8;
+pub(crate) const MATCH_LEN_MIN: usize = 2;
+const DIST_STATES: usize = 4;
+const DIST_SLOTS: usize = 64;
+const DIST_MODEL_START: usize = 4;
+const DIST_MODEL_END: usize = 14;
+pub(crate) const ALIGN_BITS: usize = 4;
+const REPS: usize = 4;
+
+/// `DIST_SPECIAL_INDEX[i]` / `DIST_SPECIAL_END[i]` give the reverse-tree
+/// probability range that models slot `DIST_MODEL_START + i`.
+const DIST_SPECIAL_INDEX: [usize; 10] = [0, 2, 4, 8, 12, 20, 28, 44, 60, 92];
+const DIST_SPECIAL_END: [usize; 10] = [2, 4, 8, 12, 20, 28, 44, 60, 92, 124];
+
+/// The decoder state: probability models, the LZMA state machine, and the
+/// most-recent match distances.
+pub(crate) struct Engine {
+    lc_bits: u8,
+    lp_mask: u32,
+    pos_mask: u32,
+    /// Monotonic decode position (never wrapped) for context models.
+    global_pos: u64,
+
+    state: u8,
+    reps: [u32; REPS],
+    end_marker: bool,
+    /// Debug-only: set by decode_exact when tracing.
+    target_len: Option<usize>,
+
+    is_match: [[u16; POS_STATES_MAX]; STATES],
+    is_rep: [u16; STATES],
+    is_rep0: [u16; STATES],
+    is_rep1: [u16; STATES],
+    is_rep2: [u16; STATES],
+    is_rep0_long: [[u16; POS_STATES_MAX]; STATES],
+    dist_slots: [[u16; DIST_SLOTS]; DIST_STATES],
+    dist_special: [u16; 124],
+    dist_align: [u16; 1 << ALIGN_BITS],
+
+    len: LengthCoder,
+    rep_len: LengthCoder,
+    literal_probs: Vec<u16>,
+}
+
+impl Engine {
+    pub(crate) fn new(lc: u32, lp: u32, pb: u32) -> LazippyResult<Self> {
+        if lc > 8 || lp > 4 || pb > 4 {
+            return Err(LazippyError::invalid_header(format!(
+                "invalid LZMA props lc={lc} lp={lp} pb={pb}"
+            )));
+        }
+        Ok(Self {
+            lc_bits: lc as u8,
+            lp_mask: (1u32 << lp).wrapping_sub(1),
+            pos_mask: (1u32 << pb).wrapping_sub(1),
+            global_pos: 0,
+            state: 0,
+            reps: [0; REPS],
+            end_marker: false,
+            target_len: None,
+            is_match: fresh2(),
+            is_rep: fresh(),
+            is_rep0: fresh(),
+            is_rep1: fresh(),
+            is_rep2: fresh(),
+            is_rep0_long: fresh2(),
+            dist_slots: fresh2(),
+            dist_special: fresh(),
+            dist_align: fresh(),
+            len: LengthCoder::new(),
+            rep_len: LengthCoder::new(),
+            literal_probs: vec![PROB_INIT; 0x300usize << (lc + lp)],
+        })
+    }
+
+    fn state_is_literal(&self) -> bool {
+        self.state < LIT_STATES
+    }
+
+    fn update_literal_state(&mut self) {
+        self.state = if self.state <= 3 {
+            0
+        } else if self.state <= 9 {
+            self.state - 3
+        } else {
+            self.state - 6
+        };
+    }
+
+    fn update_match_state(&mut self) {
+        self.state = if self.state < LIT_STATES { 7 } else { 10 };
+    }
+
+    fn update_long_rep_state(&mut self) {
+        self.state = if self.state < LIT_STATES { 8 } else { 11 };
+    }
+
+    fn update_short_rep_state(&mut self) {
+        self.state = if self.state < LIT_STATES { 9 } else { 11 };
+    }
+
+    /// Decode exactly `target_len` bytes into `out` (an explicit-size LZMA
+    /// stream, as stored by 7z folders).
+    ///
+    /// # Errors
+    /// [`LazippyError::RangeCoder`] for distance corruption, and
+    /// [`LazippyError::Truncated`]-style errors bubble from the range coder
+    /// for truncated streams.
+    pub(crate) fn decode_exact(
+        &mut self,
+        rc: &mut RangeDecoder,
+        dict: &mut Dict,
+        out: &mut Vec<u8>,
+        target_len: usize,
+    ) -> LazippyResult<()> {
+        self.target_len = Some(target_len);
+        while out.len() < target_len {
+            if self.end_marker {
+                return Err(LazippyError::range_coder(
+                    "end-of-stream marker before the declared size",
+                ));
+            }
+            let pos_state = (self.global_pos & self.pos_mask as u64) as usize;
+            let bit = rc.decode_bit(&mut self.is_match[self.state as usize][pos_state]);
+            if bit == 0 {
+                self.decode_literal(rc, dict, out);
+            } else {
+                let rep_bit = rc.decode_bit(&mut self.is_rep[self.state as usize]);
+                if rep_bit == 0 {
+                    self.decode_match(rc, dict, out, pos_state)?;
+                } else {
+                    self.decode_rep_match(rc, dict, out, pos_state)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Decode with a trailing end-of-stream marker (unknown-size streams,
+    /// e.g. a classic `.lzma` file with `uncompressed_size = -1`).
+    pub(crate) fn decode_to_marker(
+        &mut self,
+        rc: &mut RangeDecoder,
+        dict: &mut Dict,
+        out: &mut Vec<u8>,
+    ) -> LazippyResult<()> {
+        while !self.end_marker {
+            let pos_state = (self.global_pos & self.pos_mask as u64) as usize;
+            let bit = rc.decode_bit(&mut self.is_match[self.state as usize][pos_state]);
+            if bit == 0 {
+                self.decode_literal(rc, dict, out);
+            } else {
+                let rep_bit = rc.decode_bit(&mut self.is_rep[self.state as usize]);
+                if rep_bit == 0 {
+                    self.decode_match(rc, dict, out, pos_state)?;
+                } else {
+                    self.decode_rep_match(rc, dict, out, pos_state)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn decode_literal(&mut self, rc: &mut RangeDecoder, dict: &mut Dict, out: &mut Vec<u8>) {
+        let sub = literal_sub_index(
+            dict.get_byte(0),
+            self.global_pos as usize,
+            self.lp_mask as usize,
+            self.lc_bits,
+        );
+        let base = sub * 0x300;
+        let in_literal_state = self.state_is_literal();
+        let reps0 = self.reps[0];
+        let probs = &mut self.literal_probs[base..base + 0x300];
+
+        let mut symbol = 1usize;
+        if in_literal_state {
+            while symbol < 0x100 {
+                symbol = (symbol << 1) | rc.decode_bit(&mut probs[symbol]) as usize;
+            }
+        } else {
+            let mut match_byte = dict.get_byte(reps0 as usize) as u32;
+            let mut offset: u32 = 0x100;
+            while symbol < 0x100 {
+                match_byte <<= 1;
+                let match_bit = match_byte & offset;
+                let bit = rc.decode_bit(&mut probs[(offset + match_bit + symbol as u32) as usize]);
+                symbol = (symbol << 1) | bit as usize;
+                offset &= (0u32.wrapping_sub(bit)) ^ !match_bit;
+            }
+        }
+        let byte = symbol as u8;
+        dict.push_literal(byte, out);
+        self.global_pos += 1;
+        self.update_literal_state();
+    }
+
+    fn decode_match(
+        &mut self,
+        rc: &mut RangeDecoder,
+        dict: &mut Dict,
+        out: &mut Vec<u8>,
+        pos_state: usize,
+    ) -> LazippyResult<()> {
+        self.update_match_state();
+        self.reps[3] = self.reps[2];
+        self.reps[2] = self.reps[1];
+        self.reps[1] = self.reps[0];
+
+        let len = self.len.decode(pos_state, rc);
+
+        let dist_state = dist_state_for(len);
+        let slot = rc.decode_bit_tree(&mut self.dist_slots[dist_state]);
+
+        let mut dist: u64;
+        if (slot as usize) < DIST_MODEL_START {
+            dist = slot as u64;
+        } else {
+            let limit = (slot >> 1) - 1;
+            dist = (2 | (slot & 1) as u64) << limit;
+            let column = slot as usize - DIST_MODEL_START;
+            if (slot as usize) < DIST_MODEL_END {
+                let lo = DIST_SPECIAL_INDEX[column];
+                let hi = DIST_SPECIAL_END[column];
+                dist += rc.decode_reverse_bit_tree(&mut self.dist_special[lo..hi]) as u64;
+            } else {
+                dist += (rc.decode_direct_bits(limit - ALIGN_BITS as u32) as u64) << ALIGN_BITS;
+                dist += rc.decode_reverse_bit_tree(&mut self.dist_align) as u64;
+            }
+        }
+
+        if dist == 0xFFFF_FFFF {
+            self.end_marker = true;
+            if std::env::var_os("LAZIPPY_TRACE").is_some() {
+                eprintln!(
+                    "[engine] end marker at out.len={} target={:?} pos={} {}",
+                    out.len(),
+                    self.target_len.map(|v| v.to_string()).unwrap_or("-".into()),
+                    rc.consumed(),
+                    len
+                );
+            }
+            return Ok(());
+        }
+        self.reps[0] = dist as u32;
+        let dist_us = self.reps[0] as usize;
+        dict.repeat(dist_us, len as usize, out)?;
+        self.global_pos += len as u64;
+        Ok(())
+    }
+
+    fn decode_rep_match(
+        &mut self,
+        rc: &mut RangeDecoder,
+        dict: &mut Dict,
+        out: &mut Vec<u8>,
+        pos_state: usize,
+    ) -> LazippyResult<()> {
+        if rc.decode_bit(&mut self.is_rep0[self.state as usize]) == 0 {
+            if rc.decode_bit(&mut self.is_rep0_long[self.state as usize][pos_state]) == 0 {
+                self.update_short_rep_state();
+                // A short rep is a 1-byte match at `reps[0]`.
+                dict.repeat(self.reps[0] as usize, 1, out)?;
+                self.global_pos += 1;
+                return Ok(());
+            }
+        } else {
+            let s = self.state as usize;
+            let tmp: u32;
+            if rc.decode_bit(&mut self.is_rep1[s]) == 0 {
+                tmp = self.reps[1];
+            } else {
+                if rc.decode_bit(&mut self.is_rep2[s]) == 0 {
+                    tmp = self.reps[2];
+                } else {
+                    tmp = self.reps[3];
+                    self.reps[3] = self.reps[2];
+                }
+                self.reps[2] = self.reps[1];
+            }
+            self.reps[1] = self.reps[0];
+            self.reps[0] = tmp;
+        }
+
+        self.update_long_rep_state();
+        let len = self.rep_len.decode(pos_state, rc);
+        let dist = self.reps[0] as usize;
+        dict.repeat(dist, len as usize, out)?;
+        self.global_pos += len as u64;
+        Ok(())
+    }
+}
+
+// ── Length + distance models ─────────────────────────────────────────────────
+
+pub(crate) struct LengthCoder {
+    choice: [u16; 2],
+    low: [[u16; LOW_SYMBOLS]; POS_STATES_MAX],
+    mid: [[u16; MID_SYMBOLS]; POS_STATES_MAX],
+    high: [u16; HIGH_SYMBOLS],
+}
+
+impl LengthCoder {
+    fn new() -> Self {
+        Self {
+            choice: fresh(),
+            low: fresh2(),
+            mid: fresh2(),
+            high: fresh(),
+        }
+    }
+
+    fn decode(&mut self, pos_state: usize, rc: &mut RangeDecoder) -> u32 {
+        if rc.decode_bit(&mut self.choice[0]) == 0 {
+            return rc.decode_bit_tree(&mut self.low[pos_state]) + MATCH_LEN_MIN as u32;
+        }
+        if rc.decode_bit(&mut self.choice[1]) == 0 {
+            return rc.decode_bit_tree(&mut self.mid[pos_state])
+                + MATCH_LEN_MIN as u32
+                + LOW_SYMBOLS as u32;
+        }
+        rc.decode_bit_tree(&mut self.high)
+            + MATCH_LEN_MIN as u32
+            + LOW_SYMBOLS as u32
+            + MID_SYMBOLS as u32
+    }
+}
+
+/// `len < DIST_STATES + MATCH_LEN_MIN` indexes by `len - MATCH_LEN_MIN`,
+/// otherwise `DIST_STATES - 1`.
+fn dist_state_for(len: u32) -> usize {
+    if (len as usize) < DIST_STATES + MATCH_LEN_MIN {
+        len as usize - MATCH_LEN_MIN
+    } else {
+        DIST_STATES - 1
+    }
+}
+
+/// Literal sub-coder index: `(prev_byte >> (8 - lc)) | ((pos & lp_mask) << lc)`.
+#[inline(always)]
+fn literal_sub_index(prev: u8, pos: usize, lp_mask: usize, lc_bits: u8) -> usize {
+    let low = (prev >> (8 - lc_bits)) as usize;
+    let high = (pos & lp_mask) << lc_bits;
+    low + high
+}
+
+fn fresh<const N: usize>() -> [u16; N] {
+    [PROB_INIT; N]
+}
+
+fn fresh2<const N: usize, const M: usize>() -> [[u16; N]; M] {
+    [[PROB_INIT; N]; M]
+}
