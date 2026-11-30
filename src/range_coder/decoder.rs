@@ -139,15 +139,38 @@ impl<'a> RangeDecoder<'a> {
     /// Decode `count` bits free of probability context (direct bits).
     /// Result is treated modulo 2^32 as in the reference decoder; LZMA
     /// consumers use at most 26 bits.
+    ///
+    /// Loop structure follows the reference decoder's fast-path shape: bits
+    /// run straight-line while normalization is not needed, and the slow
+    /// path below still performs exactly *one* byte pull plus one bit op —
+    /// the per-bit check/pull/math order of the plain loop is preserved
+    /// exactly (some range-decoder variants batch several byte pulls per
+    /// normalization, which would desync the byte stream).
     pub fn decode_direct_bits(&mut self, count: u32) -> u32 {
         let mut result = 0u32;
-        for _ in 0..count {
-            if self.range < TOP_VALUE {
-                self.push_byte();
+        let mut count = count;
+        'outer: loop {
+            // Fast path: `range` still holds slack, emit bits unchanged.
+            while self.range >= TOP_VALUE {
+                if count == 0 {
+                    break 'outer;
+                }
+                count -= 1;
+                self.range >>= 1;
+                // t == 1 when the bit is 0 (code is below the halved range),
+                // 0 when the bit is 1.
+                let t = self.code.wrapping_sub(self.range) >> 31;
+                self.code -= self.range & t.wrapping_sub(1);
+                result = (result << 1) | (1 - t);
             }
+            // Slow path: this bit needs a byte pull first — exactly one,
+            // mirroring `decode_bit`'s per-op normalization.
+            if count == 0 {
+                break 'outer;
+            }
+            count -= 1;
+            self.push_byte();
             self.range >>= 1;
-            // t == 1 when the bit is 0 (code is below the halved range),
-            // 0 when the bit is 1.
             let t = self.code.wrapping_sub(self.range) >> 31;
             self.code -= self.range & t.wrapping_sub(1);
             result = (result << 1) | (1 - t);

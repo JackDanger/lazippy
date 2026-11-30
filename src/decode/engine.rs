@@ -59,7 +59,9 @@ pub(crate) struct Engine {
 
     len: LengthCoder,
     rep_len: LengthCoder,
-    literal_probs: Vec<u16>,
+    /// One fixed-size sub-coder row per `(lc, lp)` literal context; indexing
+    /// a `[u16; 0x300]` row keeps the tree walks' bounds checks constant.
+    literal_probs: Box<[[u16; 0x300]]>,
 }
 
 impl Engine {
@@ -89,7 +91,7 @@ impl Engine {
             dist_align: fresh(),
             len: LengthCoder::new(),
             rep_len: LengthCoder::new(),
-            literal_probs: vec![PROB_INIT; 0x300usize << (lc + lp)],
+            literal_probs: vec![[PROB_INIT; 0x300]; 1usize << (lc + lp)].into_boxed_slice(),
         })
     }
 
@@ -135,7 +137,7 @@ impl Engine {
         self.dist_align = fresh();
         self.len.reset();
         self.rep_len.reset();
-        for row in self.literal_probs.as_chunks_mut::<0x300>().0.iter_mut() {
+        for row in self.literal_probs.iter_mut() {
             for p in row.iter_mut() {
                 *p = PROB_INIT;
             }
@@ -226,6 +228,7 @@ impl Engine {
         Ok(())
     }
 
+    #[inline(always)]
     fn decode_literal(&mut self, rc: &mut RangeDecoder, dict: &mut Dict, out: &mut Vec<u8>) {
         let sub = literal_sub_index(
             dict.get_byte(0),
@@ -233,15 +236,14 @@ impl Engine {
             self.lp_mask as usize,
             self.lc_bits,
         );
-        let base = sub * 0x300;
         let in_literal_state = self.state_is_literal();
         let reps0 = self.reps[0];
-        let probs = &mut self.literal_probs[base..base + 0x300];
+        let probs = &mut self.literal_probs[sub];
 
-        let mut symbol = 1usize;
+        let mut symbol = 1u32;
         if in_literal_state {
             while symbol < 0x100 {
-                symbol = (symbol << 1) | rc.decode_bit(&mut probs[symbol]) as usize;
+                symbol = (symbol << 1) | rc.decode_bit(&mut probs[symbol as usize]);
             }
         } else {
             let mut match_byte = dict.get_byte(reps0 as usize) as u32;
@@ -249,8 +251,8 @@ impl Engine {
             while symbol < 0x100 {
                 match_byte <<= 1;
                 let match_bit = match_byte & offset;
-                let bit = rc.decode_bit(&mut probs[(offset + match_bit + symbol as u32) as usize]);
-                symbol = (symbol << 1) | bit as usize;
+                let bit = rc.decode_bit(&mut probs[(offset + match_bit + symbol) as usize]);
+                symbol = (symbol << 1) | bit;
                 offset &= (0u32.wrapping_sub(bit)) ^ !match_bit;
             }
         }
@@ -260,6 +262,7 @@ impl Engine {
         self.update_literal_state();
     }
 
+    #[inline(always)]
     fn decode_match(
         &mut self,
         rc: &mut RangeDecoder,
@@ -277,20 +280,20 @@ impl Engine {
         let dist_state = dist_state_for(len);
         let slot = rc.decode_bit_tree(&mut self.dist_slots[dist_state]);
 
-        let mut dist: u64;
+        let mut dist: u32;
         if (slot as usize) < DIST_MODEL_START {
-            dist = slot as u64;
+            dist = slot;
         } else {
             let limit = (slot >> 1) - 1;
-            dist = (2 | (slot & 1) as u64) << limit;
+            dist = (2 | (slot & 1)) << limit;
             let column = slot as usize - DIST_MODEL_START;
             if (slot as usize) < DIST_MODEL_END {
                 let lo = DIST_SPECIAL_INDEX[column];
                 let hi = DIST_SPECIAL_END[column];
-                dist += rc.decode_reverse_bit_tree(&mut self.dist_special[lo..hi]) as u64;
+                dist += rc.decode_reverse_bit_tree(&mut self.dist_special[lo..hi]);
             } else {
-                dist += (rc.decode_direct_bits(limit - ALIGN_BITS as u32) as u64) << ALIGN_BITS;
-                dist += rc.decode_reverse_bit_tree(&mut self.dist_align) as u64;
+                dist += (rc.decode_direct_bits(limit - ALIGN_BITS as u32)) << ALIGN_BITS;
+                dist += rc.decode_reverse_bit_tree(&mut self.dist_align);
             }
         }
 
@@ -307,13 +310,14 @@ impl Engine {
             }
             return Ok(());
         }
-        self.reps[0] = dist as u32;
-        let dist_us = self.reps[0] as usize;
+        self.reps[0] = dist;
+        let dist_us = dist as usize;
         dict.repeat(dist_us, len as usize, out)?;
         self.global_pos += len as u64;
         Ok(())
     }
 
+    #[inline(always)]
     fn decode_rep_match(
         &mut self,
         rc: &mut RangeDecoder,
@@ -382,6 +386,9 @@ impl LengthCoder {
         self.high = fresh();
     }
 
+    /// Length + position decode, called once per match — kept inline so the
+    /// range-coder state stays in registers across the tree walks.
+    #[inline(always)]
     fn decode(&mut self, pos_state: usize, rc: &mut RangeDecoder) -> u32 {
         if rc.decode_bit(&mut self.choice[0]) == 0 {
             return rc.decode_bit_tree(&mut self.low[pos_state]) + MATCH_LEN_MIN as u32;
