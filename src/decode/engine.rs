@@ -97,6 +97,11 @@ impl Engine {
         self.state < LIT_STATES
     }
 
+    /// Rewind the literal-context position (LZMA2 dictionary resets).
+    pub(crate) fn reset_position(&mut self) {
+        self.global_pos = 0;
+    }
+
     /// Reset the whole probability model, state and reps — the LZMA2
     /// "reset state" chunk semantics (probability tables are re-initialized
     /// in place; allocations are reused).

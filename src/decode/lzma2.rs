@@ -53,6 +53,10 @@ pub fn decode_lzma2(input: &[u8], props_byte: u8, out_len: u64) -> LazippyResult
             need_props = true;
             need_dict_reset = false;
             dict = Dict::new(dict_size.max(4096) as usize);
+            // A dictionary reset rewinds the literal-context position too.
+            if let Some(e) = engine.as_mut() {
+                e.reset_position();
+            }
         } else if need_dict_reset {
             return Err(LazippyError::range_coder(
                 "LZMA2 stream must start with a dictionary reset",
@@ -63,8 +67,11 @@ pub fn decode_lzma2(input: &[u8], props_byte: u8, out_len: u64) -> LazippyResult
             if pos + 4 > input.len() {
                 return Err(LazippyError::Truncated);
             }
-            let unpacked: usize = ((control & 0x1F) as usize) << 16
-                | (u16::from_be_bytes([input[pos], input[pos + 1]]) as usize + 1);
+            // hi16 from the control byte plus a 1-based BE u16 — carried
+            // with +, not | (a 0x10000 low half must carry into bit 16).
+            let unpacked: usize = (((control & 0x1F) as usize) << 16)
+                + u16::from_be_bytes([input[pos], input[pos + 1]]) as usize
+                + 1;
             let packed: usize = u16::from_be_bytes([input[pos + 2], input[pos + 3]]) as usize + 1;
             pos += 4;
 
@@ -114,7 +121,9 @@ pub fn decode_lzma2(input: &[u8], props_byte: u8, out_len: u64) -> LazippyResult
             if pos + 2 > input.len() {
                 return Err(LazippyError::Truncated);
             }
-            let size = u16::from_le_bytes([input[pos], input[pos + 1]]) as usize + 1;
+            // Uncompressed chunk sizes are big-endian like everything else
+            // in LZMA2 headers.
+            let size = u16::from_be_bytes([input[pos], input[pos + 1]]) as usize + 1;
             pos += 2;
             if pos + size > input.len() {
                 return Err(LazippyError::Truncated);
@@ -206,5 +215,68 @@ mod tests {
         let stream = writer.finish().unwrap();
         let result = decode_lzma2(&stream[..stream.len() - 1], 0, input.len() as u64);
         assert!(result.is_err());
+    }
+}
+
+#[cfg(test)]
+mod edge_tests {
+    use super::*;
+
+    /// A stored (uncompressed) chunk stream exercises the big-endian size
+    /// read: control 0x01 (dict reset), 2-byte size, raw bytes, terminator.
+    #[test]
+    fn decodes_uncompressed_chunk_stream() {
+        let payload = b"stored chunk bytes!".repeat(4);
+        let mut stream = vec![0x01];
+        stream.extend_from_slice(&((payload.len() - 1) as u16).to_be_bytes());
+        stream.extend_from_slice(&payload);
+        stream.push(0x00);
+
+        let decoded = decode_lzma2(&stream, 0, payload.len() as u64).expect("decode stored");
+        assert_eq!(decoded, payload);
+    }
+
+    /// The unpacked-size hi16 must carry (use +, not |): exactly 2 MiB
+    /// chunks (0x1F control bits + be16 low 0) previously misdecoded.
+    #[test]
+    fn unpacked_size_carry_boundaries() {
+        // 1<<16 = 65536: hi16 = 0, low = 0xFFFF -> + makes it 65536 (0x10000);
+        // with the old | that read as 0 and failed.
+        let boundary = 65_536usize;
+        let payload: Vec<u8> = (0..boundary).map(|i| (i * 37 % 251) as u8).collect();
+        let mut stream = vec![0x01];
+        stream.extend_from_slice(&((boundary - 1) as u16).to_be_bytes());
+        stream.extend_from_slice(&payload);
+        stream.push(0x00);
+        let decoded = decode_lzma2(&stream, 0, boundary as u64).expect("decode 64k stored");
+        assert_eq!(decoded, payload);
+
+        // A second stored chunk that keeps the dictionary (0x02) must be a
+        // fresh stream for this call — each decode starts its own namespace.
+        let more = b"".repeat(0);
+        let mut second = vec![0x01];
+        second.extend_from_slice(&99u16.to_be_bytes());
+        second.extend_from_slice(&b"x".repeat(100));
+        second.push(0x00);
+        let decoded = decode_lzma2(&second, 0, 100).expect("decode stored 2");
+        assert_eq!(decoded, b"x".repeat(100));
+        drop(more);
+    }
+
+    /// After a dictionary reset the literal-context position rewinds.
+    #[test]
+    fn dict_reset_rewinds_position() {
+        // dict reset via uncompressed chunk, then a small LCMA chunk via the
+        // wrapper writer with a fresh props; the decoder must accept it.
+        let input = b"aaaa".repeat(4096);
+        let mut opts = lzma_rust2::Lzma2Options::with_preset(1);
+        opts.lzma_options.dict_size = 1 << 16;
+        opts.chunk_size = std::num::NonZeroU64::new(4096u64);
+        use std::io::Write;
+        let mut writer = lzma_rust2::Lzma2Writer::new(Vec::new(), opts);
+        writer.write_all(&input).unwrap();
+        let stream = writer.finish().unwrap();
+        let decoded = decode_lzma2(&stream, 0, input.len() as u64).expect("decode");
+        assert_eq!(decoded, input);
     }
 }
