@@ -104,13 +104,20 @@ impl Dict {
     /// # Errors
     /// Returns [`LazippyError::RangeCoder`] when `dist` exceeds the bytes
     /// decoded so far (a corrupt stream claims data that was never written).
+    #[inline(always)]
     pub fn repeat(&mut self, dist: usize, len: usize, output: &mut Vec<u8>) -> LazippyResult<()> {
+        // The validation is one compare in the hot path; everything the
+        // error needs (message formatting, string building) stays out of
+        // line so this body stays small enough to keep inlined.
         if dist >= self.full {
-            return Err(LazippyError::range_coder(format!(
-                "distance {dist} exceeds available window ({})",
-                self.full
-            )));
+            return Err(Self::distance_error(dist, self.full));
         }
+        self.repeat_copy(dist, len, output);
+        Ok(())
+    }
+
+    /// The match copy itself (infallible: `dist < full` holds).
+    fn repeat_copy(&mut self, dist: usize, len: usize, output: &mut Vec<u8>) {
         let size = self.buf.len();
 
         if dist < len {
@@ -154,7 +161,12 @@ impl Dict {
             self.full = self.full.saturating_add(len).min(size);
         }
         self.flush_tail(output);
-        Ok(())
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn distance_error(dist: usize, full: usize) -> LazippyError {
+        LazippyError::range_coder(format!("distance {dist} exceeds available window ({full})"))
     }
 
     /// Ring index of the byte `dist` bytes back (1-based), i.e. the byte
