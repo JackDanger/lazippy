@@ -3,8 +3,12 @@
 **Current focus:** native encode is the production path (`src/encode` routes to
 `src/enc`; the lzma-rust2 wrapper remains only as a fallback for regimes the
 native v1 explicitly rejects), 7zz-gated via `src/tests/oracle.rs`. Decode bench:
-v1 native 91 MB/s vs lzma-rust2's 117 MB/s on the 2 MB bench sample — v2
-optimization targets the tree/rc inner loops. Encode bench: native v1 ~12 MiB/s
+v1 native ~104 MiB/s vs lzma-rust2's ~116.5 MiB/s on the 2 MB bench sample —
+the lzma-rust2 `decode_direct_bits` aarch64/x86_64 asm fast path is ported
+(`optimization` feature, default on) and bit-exact, but that sample exercises
+only 59 direct-bits calls per decode, so the remaining native-vs-wrapper gap is
+engine-side (literal/match/dict inner loops), not range-coder direct bits.
+Encode bench: native v1 ~12 MiB/s
 vs lzma-rust2 ~9 MiB/s (1.35×) on the bench sample, and ~0.08% larger output
 (ratio parity is the next wire-up knob).
 
@@ -21,7 +25,7 @@ vs lzma-rust2 ~9 MiB/s (1.35×) on the bench sample, and ~0.08% larger output
 | decoder (wrapper) | ✅ (lzma-rust2 backend) |
 | streaming | ⬜ |
 | oracle (round-trip) | ✅ (+ 7zz encode-direction acceptance, src/tests/oracle.rs) |
-| decode bench | 🟡 (A/B vs rust2 wrapper in benches/decode.rs; native v2 pending) |
+| decode bench | 🟡 (A/B vs rust2 wrapper in benches/decode.rs: native ~104 vs wrapper ~116.5 MiB/s; direct-bits asm landed bit-exact, gap is engine-side) |
 | encode bench | 🟡 (A/B in benches/encode_native.rs: native vs wrapper, plus the production `encode_7z` row) |
 | fuzz | ⬜ |
 
