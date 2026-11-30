@@ -1,8 +1,10 @@
-//! Native LZMA encoder (Phase 2 prototype).
+//! Native LZMA encoder (Phase 2), the production path behind
+//! [`crate::encode`].
 //!
-//! This module will replace the Phase-1 [`crate::encode`] wrapper over
-//! `lzma-rust2`; until then **the wrapper remains the production path** and
-//! nothing here is wired into it. Everything here mirrors the decode engine
+//! `crate::encode` switches here now: its public functions build their
+//! `.lzma` / 7z-shaped outputs from the streams below, keeping the Phase-1
+//! `lzma-rust2` wrapper only as a fallback for regimes this encoder
+//! explicitly rejects. Everything here mirrors the decode engine
 //! ([`crate::decode::engine`]) so encodes are bit-compatible by construction:
 //!
 //! - [`crate::range_coder::encoder::RangeEncoder`] for the entropy coding
