@@ -11,6 +11,7 @@
 //! before the first real byte as zeros, matching the reference decoder's
 //! tolerance.
 
+use crate::decode::attr;
 use crate::error::{LazippyError, LazippyResult};
 
 /// The LZMA sliding-window dictionary used during decompression.
@@ -54,6 +55,7 @@ impl Dict {
     /// decoder's tolerance for reads before the first real byte.
     #[inline(always)]
     pub fn get_byte(&self, dist: usize) -> u8 {
+        attr::bump(attr::SLOT_DICT_GET_BYTE, 1);
         if dist == 0 {
             return self.last_byte;
         }
@@ -83,6 +85,7 @@ impl Dict {
     /// call), so a following match's tail flush never re-emits them.
     #[inline(always)]
     pub fn push_literal(&mut self, byte: u8, output: &mut Vec<u8>) {
+        attr::bump(attr::SLOT_DICT_LIT_WRITE, 1);
         self.buf[self.pos] = byte;
         self.last_byte = byte;
         let size = self.buf.len();

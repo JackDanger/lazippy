@@ -21,6 +21,8 @@ lzma-rust2 = { version = "0.16", features = ["encoder"] }
 [features]
 default = ["optimization"]
 optimization = []
+# Compile-time decode attribution counters (zero cost when off).
+decode-attr = []
 
 [dev-dependencies]
 criterion = { version = "0.5", features = ["html_reports"] }
