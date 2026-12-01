@@ -61,7 +61,14 @@ pub(crate) struct Engine {
     rep_len: LengthCoder,
     /// One fixed-size sub-coder row per `(lc, lp)` literal context; indexing
     /// a `[u16; 0x300]` row keeps the tree walks' bounds checks constant.
-    literal_probs: Box<[[u16; 0x300]]>,
+    /// Rows are padded from `0x300` to a power-of-two stride, so the hot
+    /// path's row base sits at a pure shift of the sub-coder index.
+    literal_probs: Box<[[u16; 0x400]]>,
+
+    /// Precomputed literal-context constant, `8 - lc_bits`: with `lp == 0`
+    /// (the common preset) the sub-coder index needs no mask arithmetic on
+    /// the decode position at all.
+    literal_sub_stride: u32,
 }
 
 impl Engine {
@@ -91,7 +98,8 @@ impl Engine {
             dist_align: fresh(),
             len: LengthCoder::new(),
             rep_len: LengthCoder::new(),
-            literal_probs: vec![[PROB_INIT; 0x300]; 1usize << (lc + lp)].into_boxed_slice(),
+            literal_probs: vec![[PROB_INIT; 0x400]; 1usize << (lc + lp)].into_boxed_slice(),
+            literal_sub_stride: 8 - lc,
         })
     }
 
@@ -231,15 +239,26 @@ impl Engine {
 
     #[inline(always)]
     fn decode_literal(&mut self, rc: &mut RangeDecoder, dict: &mut Dict, out: &mut Vec<u8>) {
-        let sub = literal_sub_index(
-            dict.get_byte(0),
-            self.global_pos as usize,
-            self.lp_mask as usize,
-            self.lc_bits,
-        );
+        let prev = dict.get_byte(0);
         let in_literal_state = self.state_is_literal();
         let reps0 = self.reps[0];
-        let probs = &mut self.literal_probs[sub];
+        // With lp == 0 (the common lc=3/lp=0 preset) the position term of the
+        // sub-coder index is always zero: the row base needs only the shifted
+        // previous-byte context — no mask arithmetic on global_pos. The branch
+        // is engine-constructor-stable, so it predicts perfectly.
+        let sub = if self.lp_mask == 0 {
+            (prev as u32 >> self.literal_sub_stride) as usize
+        } else {
+            literal_sub_index(
+                prev,
+                self.global_pos as usize,
+                self.lp_mask as usize,
+                self.lc_bits,
+            )
+        };
+        // Locate the row once, before the bit loop: the `[u16; 0x400]` row is
+        // chunked to its `0x300` probability tree statically.
+        let probs = &mut self.literal_probs[sub][..0x300];
 
         let mut symbol = 1u32;
         if in_literal_state {
