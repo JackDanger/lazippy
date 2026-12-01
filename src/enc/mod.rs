@@ -24,6 +24,7 @@ pub mod streaming;
 
 mod engine;
 mod mf;
+mod priced;
 
 use crate::error::{LazippyError, LazippyResult};
 
@@ -87,6 +88,40 @@ pub fn encode_lzma_raw(
     ))
 }
 
+/// The priced tier's variant of [`encode_lzma_raw`]: identical contract and
+/// props validation, but the drive runs the optimal parse (see
+/// [`StreamingLzmaEncoder::with_optimal_parse`]) with `parse_depth` as its
+/// match-finder chain depth (0 = the tier default). Different parse choices
+/// than the greedy tier are legitimate — a bit-exact match with it is not a
+/// goal; decoding byte-exactly is.
+///
+/// # Errors
+/// Same validations as [`encode_lzma_raw`].
+pub fn encode_lzma_raw_optimal(
+    input: &[u8],
+    lc: u32,
+    lp: u32,
+    pb: u32,
+    dict_size: u32,
+    write_end_marker: bool,
+    parse_depth: usize,
+) -> LazippyResult<(u8, Vec<u8>)> {
+    let props = props_byte(lc, lp, pb)?;
+    validate_dict_size(dict_size)?;
+    Ok((
+        props,
+        encode_stream_tiered(
+            input,
+            lc,
+            lp,
+            pb,
+            dict_size,
+            write_end_marker,
+            Some(parse_depth),
+        )?,
+    ))
+}
+
 /// The properties byte: `(pb * 5 + lp) * 9 + lc`, with the same limits the
 /// decode engine enforces (`lc ≤ 8`, `lp ≤ 4`, `pb ≤ 4`).
 fn props_byte(lc: u32, lp: u32, pb: u32) -> LazippyResult<u8> {
@@ -120,7 +155,24 @@ fn encode_stream(
     dict_size: u32,
     end_marker: bool,
 ) -> LazippyResult<Vec<u8>> {
+    encode_stream_tiered(input, lc, lp, pb, dict_size, end_marker, None)
+}
+
+/// The tiered one-shot shape: `priced_depth = Some(d)` runs the optimal
+/// parse, `None` the greedy default (a byte-identical alias).
+fn encode_stream_tiered(
+    input: &[u8],
+    lc: u32,
+    lp: u32,
+    pb: u32,
+    dict_size: u32,
+    end_marker: bool,
+    priced_depth: Option<usize>,
+) -> LazippyResult<Vec<u8>> {
     let mut enc = StreamingLzmaEncoder::new(lc, lp, pb, dict_size, NICE_LEN, CHAIN_DEPTH)?;
+    if let Some(depth) = priced_depth {
+        enc = enc.with_optimal_parse(depth);
+    }
     enc.push_input(input);
     let (_, tail) = enc.finish_with_marker(end_marker)?;
     Ok(tail
@@ -297,5 +349,216 @@ mod tests {
     #[test]
     fn round_trip_json_repeat() {
         round_trip_all_props(&sample("json_repeat"));
+    }
+
+    // ── The priced (optimal-parse) tier ──────────────────────────────────────
+
+    /// The priced tier's decode-compatibility over the same sample/props
+    /// families: every output must decode byte-exact through the native
+    /// decoder AND lzma-rust2's reader (cross-impl), for the known-size and
+    /// end-marker conventions alike.
+    fn check_priced_round_trip(sample: &[u8], lc: u32, lp: u32, pb: u32, dict: u32) {
+        for depth in [0usize, 128, 512] {
+            let (props, raw) = encode_lzma_raw_optimal(sample, lc, lp, pb, dict, false, depth)
+                .expect("priced encode");
+            assert_eq!(props, ((pb * 5 + lp) * 9 + lc) as u8);
+            let mut blob = [0u8; 5];
+            blob[0] = props;
+            blob[1..5].copy_from_slice(&dict.to_le_bytes());
+            assert_eq!(
+                decode::decode_7z(&raw, &blob, sample.len() as u64).expect("native decode_7z"),
+                sample,
+                "priced parse decodes (depth {depth}: {lc}/{lp}/{pb} dict {dict})"
+            );
+            let mut reader =
+                lzma_rust2::LzmaReader::new(&raw[..], sample.len() as u64, lc, lp, pb, dict, None)
+                    .expect("lzma-rust2 reader");
+            let mut out = Vec::with_capacity(sample.len());
+            reader.read_to_end(&mut out).expect("cross-impl read");
+            assert_eq!(out, sample, "cross-impl decode (depth {depth})");
+
+            // The end-marker shape, unknown-size convention.
+            let (_props_m, raw_m) = encode_lzma_raw_optimal(sample, lc, lp, pb, dict, true, depth)
+                .expect("priced marker");
+            let mut reader_m =
+                lzma_rust2::LzmaReader::new(&raw_m[..], u64::MAX, lc, lp, pb, dict, None)
+                    .expect("lzma-rust2 reader (marker)");
+            let mut out_m = Vec::with_capacity(sample.len());
+            reader_m.read_to_end(&mut out_m).expect("cross-impl read");
+            assert_eq!(out_m, sample, "cross-impl decode (depth {depth}, marker)");
+            let mut hdr = Vec::with_capacity(13 + raw_m.len());
+            hdr.push(props);
+            hdr.extend_from_slice(&dict.to_le_bytes());
+            hdr.extend_from_slice(&u64::MAX.to_le_bytes());
+            hdr.extend_from_slice(&raw_m);
+            assert_eq!(
+                decode::decode(&hdr).expect("native decode (unknown size, priced)"),
+                sample
+            );
+        }
+    }
+
+    fn priced_round_trip_all_props(sample: &[u8]) {
+        for &(lc, lp, pb) in &PROP_SETS {
+            for &dict in &DICT_SIZES {
+                check_priced_round_trip(sample, lc, lp, pb, dict);
+            }
+        }
+    }
+
+    #[test]
+    fn priced_round_trip_empty_and_tiny() {
+        priced_round_trip_all_props(&sample("empty"));
+        priced_round_trip_all_props(&sample("alternating"));
+    }
+
+    #[test]
+    fn priced_round_trip_text_repeat() {
+        priced_round_trip_all_props(&sample("text_repeat"));
+    }
+
+    #[test]
+    fn priced_round_trip_all_zero() {
+        priced_round_trip_all_props(&sample("all_zero"));
+    }
+
+    #[test]
+    fn priced_round_trip_json_repeat() {
+        priced_round_trip_all_props(&sample("json_repeat"));
+    }
+
+    #[test]
+    fn priced_round_trip_rle_pattern() {
+        priced_round_trip_all_props(&sample("rle_pattern"));
+    }
+
+    #[test]
+    fn priced_round_trip_random_64k() {
+        priced_round_trip_all_props(&sample("random_64k"));
+    }
+
+    /// The priced tier never loses a byte across arbitrary push
+    /// granularity (1-byte pushes are the harshest: every push boundary is
+    /// a potential match cap), and budgeted driving keeps its structural
+    /// contract (regions cover the input, ceilings hold). Full LZMA2 chunk
+    /// framing of cut regions rides on xzippy's orchestration, so the
+    /// lossless decode here covers the single-rc streams.
+    #[test]
+    fn priced_streaming_harder_shapes_round_trip() {
+        let input = sample("json_repeat");
+        let dict = 1u32 << 16;
+        for chunk_size in [1usize, 7, 1024, 4096] {
+            let mut enc = StreamingLzmaEncoder::new(3, 0, 2, dict, 96, 96)
+                .unwrap()
+                .with_optimal_parse(256);
+            let events = Vec::new();
+            let mut events = events;
+            for piece in input.chunks(chunk_size) {
+                events.extend(enc.push_input(piece));
+            }
+            let (props, tail) = enc.finish_stream().unwrap();
+            events.extend(tail);
+            assert!(
+                events.len() == 1,
+                "unlimited budgets must not cut regions ({chunk_size})"
+            );
+            let mut blob = [0u8; 5];
+            blob[0] = props;
+            blob[1..5].copy_from_slice(&dict.to_le_bytes());
+            let decoded = decode::decode_7z(&events[0].packed, &blob, input.len() as u64)
+                .expect("region-stream decode");
+            assert_eq!(decoded, input, "chunked priced parse ({chunk_size})");
+        }
+
+        // Budgeted driving: the structural contract only (the cuts make
+        // several self-contained rc streams the LZMA2 layer frames).
+        let mut enc = StreamingLzmaEncoder::new(3, 0, 2, dict, 96, 96)
+            .unwrap()
+            .with_optimal_parse(256)
+            .with_region_budgets(4096, 512);
+        let mut events = Vec::new();
+        for piece in input.chunks(8 * 1024) {
+            events.extend(enc.push_input(piece));
+        }
+        let (props, tail) = enc.finish_stream().unwrap();
+        events.extend(tail);
+        let unpacked: usize = events.iter().map(|e| e.unpacked).sum();
+        assert_eq!(unpacked, input.len(), "budgeted regions cover the input");
+        assert!(
+            events.iter().all(|e| e.unpacked <= 4096 + 273),
+            "unpacked ceiling respected"
+        );
+        assert!(
+            events.iter().all(|e| e.packed.len() <= 512 + 32),
+            "packed ceiling respected"
+        );
+        assert_eq!(props, 93);
+        assert!(events.len() >= input.len() / 4096, "budgets fired");
+    }
+
+    /// The point of the tier: on compressible samples priced parsing never
+    /// loses to the greedy parse, and on structured text it must genuinely
+    /// better it (deterministic samples, so plain asserts hold; the all-RLE
+    /// shapes tie because both tiers hit the format floor).
+    #[test]
+    fn priced_parse_beats_greedy_where_it_can() {
+        for name in ["text_repeat", "json_repeat"] {
+            let input = sample(name);
+            let dict = 1u32 << 20;
+            let (props, greedy) = encode_lzma_raw(&input, 3, 0, 2, dict, false).unwrap();
+            let (props_p, priced) =
+                encode_lzma_raw_optimal(&input, 3, 0, 2, dict, false, 512).unwrap();
+            assert_eq!(props, props_p);
+            assert!(
+                priced.len() < greedy.len(),
+                "{name}: priced {} must beat greedy {greedy}",
+                priced.len(),
+                greedy = greedy.len()
+            );
+            eprintln!(
+                "priced-vs-greedy {name}: {greedy} -> {priced} bytes ({ratio:.3}x of greedy)",
+                greedy = greedy.len(),
+                priced = priced.len(),
+                ratio = priced.len() as f64 / greedy.len() as f64
+            );
+        }
+        // The RLE walls: priced parsing may only tie or win on them.
+        for name in ["all_zero", "rle_pattern"] {
+            let input = sample(name);
+            let dict = 1u32 << 20;
+            let (_, greedy) = encode_lzma_raw(&input, 3, 0, 2, dict, false).unwrap();
+            let (_, priced) = encode_lzma_raw_optimal(&input, 3, 0, 2, dict, false, 512).unwrap();
+            assert!(
+                priced.len() <= greedy.len(),
+                "{name}: priced {priced} may not lose to greedy {greedy}",
+                priced = priced.len(),
+                greedy = greedy.len()
+            );
+        }
+    }
+
+    /// Random bytes have no structure to parse; the priced tier must keep it
+    /// lossless and within a hair of greedy (per-byte literals).
+    #[test]
+    fn priced_random_stays_lossless_and_close() {
+        let input = sample("random_64k");
+        let dict = 1u32 << 16;
+        let (props, greedy) = encode_lzma_raw(&input, 3, 0, 2, dict, false).unwrap();
+        let (props_p, priced) = encode_lzma_raw_optimal(&input, 3, 0, 2, dict, false, 256).unwrap();
+        assert_eq!(props, props_p);
+        let mut blob = [0u8; 5];
+        blob[0] = props_p;
+        blob[1..5].copy_from_slice(&dict.to_le_bytes());
+        assert_eq!(
+            decode::decode_7z(&priced, &blob, input.len() as u64).unwrap(),
+            input
+        );
+        let ratio = priced.len() as f64 / greedy.len() as f64;
+        assert!(
+            ratio < 1.05,
+            "random data: priced {priced} within 5% of greedy {greedy}",
+            priced = priced.len(),
+            greedy = greedy.len()
+        );
     }
 }

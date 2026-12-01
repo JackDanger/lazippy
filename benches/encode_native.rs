@@ -20,9 +20,9 @@ fn bench_sample() -> Vec<u8> {
 fn bench_encode_native(c: &mut Criterion) {
     let sample = bench_sample();
 
-    // Encoded-size report (native v1 greedy hash-chain parse vs. the
-    // lzma-rust2 optimal-parse wrapper), computed once outside the timed
-    // region.
+    // Encoded-size report (native v1 greedy hash-chain parse, the priced
+    // parse tier at its default depth, and the lzma-rust2 optimal-parse
+    // wrapper), computed once outside the timed region.
     let props = lazippy::decode::header::Properties {
         lc: 3,
         lp: 0,
@@ -33,11 +33,20 @@ fn bench_encode_native(c: &mut Criterion) {
     let wrapper = lazippy::encode::encode(&sample, props).expect("wrapper encode sample");
     let native =
         lazippy::enc::encode_lzma(&sample, 3, 0, 2, 1 << 23).expect("native encode sample");
+    let (_props, priced) =
+        lazippy::enc::encode_lzma_raw_optimal(&sample, 3, 0, 2, 1 << 23, false, 512)
+            .expect("priced encode sample");
+    let (_props_s, priced_128) =
+        lazippy::enc::encode_lzma_raw_optimal(&sample, 3, 0, 2, 1 << 23, false, 128)
+            .expect("priced encode sample@128");
     eprintln!(
-        "encode_native bench: input {} B | native_v1 {} B (raw {}) | wrapper {} B (raw {})",
+        "encode_native bench: input {} B | native_v1 {} B (raw {}) | priced@512 {} B (raw {}) | priced@128 (raw {}) | wrapper {} B (raw {})",
         sample.len(),
         native.len(),
         native.len() - 13,
+        priced.len(),
+        priced.len() - 13,
+        priced_128.len(),
         wrapper.len(),
         wrapper.len() - 13
     );
@@ -58,6 +67,14 @@ fn bench_encode_native(c: &mut Criterion) {
         b.iter(|| {
             let out = lazippy::enc::encode_lzma(&sample, 3, 0, 2, 1 << 23).expect("native encode");
             black_box(out.len())
+        });
+    });
+    group.bench_function("encode_native_v1_priced", |b| {
+        b.iter(|| {
+            let (_props, stream) =
+                lazippy::enc::encode_lzma_raw_optimal(&sample, 3, 0, 2, 1 << 23, false, 512)
+                    .expect("priced encode");
+            black_box(stream.len())
         });
     });
     group.bench_function("encode_rust2", |b| {
