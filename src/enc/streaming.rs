@@ -170,7 +170,14 @@ impl StreamingLzmaEncoder {
     /// first push; safe, but pointless, after — a pending priced chain (if
     /// one existed) is discarded.
     pub fn with_optimal_parse(mut self, depth: usize) -> Self {
-        self.tier = ParseTier::Priced(Box::new(OptimalParser::new(self.nice_len, depth)));
+        // The tier's price rows hold exactly the pos-states the drive can
+        // code at (`1 << pb`); rows beyond that would only ever be
+        // initialized by refresh and never read.
+        self.tier = ParseTier::Priced(Box::new(OptimalParser::new(
+            self.nice_len,
+            depth,
+            1usize << self.pb,
+        )));
         self
     }
 
