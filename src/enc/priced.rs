@@ -35,10 +35,6 @@ use crate::range_coder::encoder::{
 };
 
 const REPS: usize = 4;
-/// pos-state rows: `pb` caps at 4.
-const POS_STATES: usize = 16;
-/// Length-price cache entries: lengths 2..=273 indexed by `len - 2`.
-const LEN_CACHE: usize = 272;
 /// The priced window: how far ahead of the current position the parser may
 /// reason (capped by both arrival and this constant, as the reference's
 /// costs model does).
@@ -186,13 +182,20 @@ pub(crate) struct OptimalParser {
     /// decisions until a fresh window rebuilds them).
     opt_end: usize,
 
-    // Cached 1/16-bit-unit price tables over the live model.
-    match_len_prices: [[u32; LEN_CACHE]; POS_STATES],
-    rep_len_prices: [[u32; LEN_CACHE]; POS_STATES],
+    // Cached 1/16-bit-unit price tables over the live model. The length
+    // rows exist only for the pos-states the drive can code at (`1 <<
+    // pb` — the wrapper sizes these rows the same way) and only for the
+    // lengths the parse can consult (< nice_len: every priced length is
+    // capped by `nice_len` upstream, so longer rows were written every
+    // refresh and never read).
+    pos_states: usize,
+    len_prices_span: usize,
+    match_len_prices: Vec<Vec<u32>>,
+    rep_len_prices: Vec<Vec<u32>>,
     dist_slot_prices: [[u32; 64]; REPS],
     full_dist_prices: [[u32; 128]; REPS],
     align_prices: [u32; 16],
-    len_counters: [u32; POS_STATES],
+    len_counters: Vec<u32>,
     dist_counter: u32,
     align_counter: u32,
 
@@ -210,19 +213,24 @@ pub(crate) struct OptimalParser {
 impl OptimalParser {
     /// Build the tier. `nice_len` caps at the LZMA match-length range;
     /// `mf_depth` is the chain-walk depth every search of this tier uses
-    /// (0 = the tier default, 4× the nice-length walk).
-    pub(crate) fn new(nice_len: usize, mf_depth: usize) -> Self {
+    /// (0 = the tier default, 4× the nice-length walk). `pos_states` is
+    /// the drive's pos_state row count (`1 << pb`); it indexes every
+    /// length-price row, so rows beyond it would be dead.
+    pub(crate) fn new(nice_len: usize, mf_depth: usize, pos_states: usize) -> Self {
         let nice_len = nice_len.clamp(MATCH_LEN_MIN + 1, MAX_ENCODE_LEN);
+        let len_prices_span = nice_len - MATCH_LEN_MIN + 1;
         Self {
             opts: vec![Optimum::default(); WINDOW_CAP],
             opt_cur: 0,
             opt_end: 0,
-            match_len_prices: [[0; LEN_CACHE]; POS_STATES],
-            rep_len_prices: [[0; LEN_CACHE]; POS_STATES],
+            pos_states,
+            len_prices_span,
+            match_len_prices: vec![vec![0; len_prices_span]; pos_states],
+            rep_len_prices: vec![vec![0; len_prices_span]; pos_states],
             dist_slot_prices: [[0; 64]; REPS],
             full_dist_prices: [[0; 128]; REPS],
             align_prices: [0; 16],
-            len_counters: [0; POS_STATES],
+            len_counters: vec![0; pos_states],
             dist_counter: 0,
             align_counter: 0,
             matches: CoderMatches::new(),
@@ -383,6 +391,7 @@ impl OptimalParser {
             let long_rep_price = engine.get_long_rep_price(any_rep_price, rep, state, pos_state);
             let mut len_i = rep_len;
             loop {
+                debug_assert!(len_i - MATCH_LEN_MIN < self.len_prices_span);
                 let price = long_rep_price + self.rep_len_prices[pos_state][len_i - MATCH_LEN_MIN];
                 if price < self.opts[len_i].price {
                     self.opts[len_i].set1(price, 0, rep as i32);
@@ -404,6 +413,7 @@ impl OptimalParser {
             }
             loop {
                 let d = self.matches.dists[entry];
+                debug_assert!(len_i - MATCH_LEN_MIN < self.len_prices_span);
                 let price = normal_match_price
                     + self.match_len_prices[pos_state][len_i - MATCH_LEN_MIN]
                     + self.full_dist_price(d, len_i);
@@ -545,6 +555,7 @@ impl OptimalParser {
         let any_match = engine.get_any_match_price(state, pos_state);
         let any_rep = engine.get_any_rep_price(any_match, state);
         let long_rep = engine.get_long_rep_price(any_rep, rep, state, pos_state);
+        debug_assert!(len - MATCH_LEN_MIN < self.len_prices_span);
         long_rep + self.rep_len_prices[pos_state][len - MATCH_LEN_MIN]
     }
 
@@ -592,7 +603,7 @@ impl OptimalParser {
                 }
             }
         }
-        for ps in 0..POS_STATES {
+        for ps in 0..self.pos_states {
             if self.len_counters[ps] == 0 {
                 self.len_counters[ps] = LEN_REFRESH;
                 self.refresh_len_row(ps, engine);
@@ -632,7 +643,7 @@ impl OptimalParser {
         high: &[u16; 256],
         for_match: bool,
     ) {
-        let row: &mut [u32; LEN_CACHE] = if for_match {
+        let row: &mut [u32] = if for_match {
             &mut self.match_len_prices[pos_state]
         } else {
             &mut self.rep_len_prices[pos_state]
@@ -881,6 +892,7 @@ impl OptimalParser {
                 engine.get_long_rep_price(any_rep_price, rep, cur.state, pos_state);
 
             for i_len in (MATCH_LEN_MIN..=len).rev() {
+                debug_assert!(i_len - MATCH_LEN_MIN < self.len_prices_span);
                 let price = long_rep_price + self.rep_len_prices[pos_state][i_len - MATCH_LEN_MIN];
                 if price < self.opts[self.opt_cur + i_len].price {
                     self.opts[self.opt_cur + i_len].set1(price, self.opt_cur, rep as i32);
@@ -899,6 +911,7 @@ impl OptimalParser {
                     .rep_len(pos + len + 1, pos - d - 1 + len + 1)
                     .min(len2_limit);
                 if len2 >= MATCH_LEN_MIN {
+                    debug_assert!(len - MATCH_LEN_MIN < self.len_prices_span);
                     let mut price =
                         long_rep_price + self.rep_len_prices[pos_state][len - MATCH_LEN_MIN];
                     // The literal priced at pos+len, from the state the rep
@@ -983,6 +996,7 @@ impl OptimalParser {
 
             // The match itself at this length (its distance may cover a run
             // of lengths below the next one).
+            debug_assert!(len - MATCH_LEN_MIN < self.len_prices_span);
             let match_and_len_price = normal_match_price
                 + self.match_len_prices[pos_state][len - MATCH_LEN_MIN]
                 + self.full_dist_price(dist, len);
@@ -1074,7 +1088,7 @@ mod tests {
     #[test]
     fn literal_price_is_near_eight_bits() {
         let engine = Engine::new(3, 0, 2).expect("default props");
-        let parser = OptimalParser::new(96, 0);
+        let parser = OptimalParser::new(96, 0, 4);
         let price = parser.literal_tree_price(&engine, 0, 0, 0, b'*', None);
         assert!(price >= 8 * 16, "a literal costs at least 8 bits: {price}");
         assert!(price <= 8 * 17, "a fresh literal prices ~8 bits: {price}");
@@ -1085,12 +1099,15 @@ mod tests {
     #[test]
     fn len_price_cache_matches_tree_walk() {
         let engine = Engine::new(3, 0, 2).expect("default props");
-        let mut parser = OptimalParser::new(96, 0);
+        let mut parser = OptimalParser::new(96, 0, 4);
         // Touch the counter on the pos-state row, then refresh through the
         // parser's normal entry point.
         parser.refresh_len_row(0, &engine);
         let trees = engine.match_len_trees(0);
-        for len in [2usize, 7, 8, 15, 16, 17, 100, 273] {
+        // The consult range of the parse is lengths 2..=nice_len (every
+        // priced length is capped at nice_len upstream), so the row
+        // carries exactly that span.
+        for len in [2usize, 7, 8, 15, 16, 17, 95, 96] {
             let cached = parser.match_len_prices[0][len - MATCH_LEN_MIN];
             // rebuild the price the way the row was priced
             let idx = len - 2;
@@ -1120,7 +1137,7 @@ mod tests {
     #[test]
     fn dist_price_cache_is_sane() {
         let engine = Engine::new(3, 0, 2).expect("default props");
-        let mut parser = OptimalParser::new(96, 0);
+        let mut parser = OptimalParser::new(96, 0, 4);
         parser.refresh_prices(&engine);
 
         // distances 0..4 ride their slot price directly
