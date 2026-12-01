@@ -7,6 +7,12 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=scripts/pre-commit");
     println!("cargo:rerun-if-changed=scripts/pre-push");
+    // The whitebox tap cfgs (`src/decode/attr.rs::tap`) are provided through
+    // RUSTFLAGS (--cfg lazippy_tap_<site>), not cargo features; register them
+    // so cfg() checks stay lint-clean.
+    for site in ["bits", "sym", "push", "match"] {
+        println!("cargo::rustc-check-cfg=cfg(lazippy_tap_{site})");
+    }
     install_git_hooks();
 }
 

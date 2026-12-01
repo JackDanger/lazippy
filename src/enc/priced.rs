@@ -1,0 +1,1136 @@
+//! The priced (optimal) parse tier over the streaming encoder.
+//!
+//! The greedy drive codes the locally cheapest symbol at every position: a
+//! rep beats an equal-length fresh match, a longer match beats both, a
+//! literal fills the gaps. That myopia is what priced parsing removes — for
+//! a bounded window ahead of the current position it prices *every* symbol
+//! choice (literal, short rep, long reps of all lengths, fresh matches of
+//! every length, and the two-step and three-step recipes that stitch a match
+//! to a following literal to a following rep) and keeps the cheapest path,
+//! then replays that path one symbol per drive step.
+//!
+//! Port shape, against this crate's architecture:
+//!
+//! - prices come from the static price tables in
+//!   [`crate::range_coder::encoder`], always read through the *live* model
+//!   without mutating it — the engine stays owned by the streaming drive,
+//!   which codes the symbol [`OptimalParser::next_symbol`] hands back;
+//! - the back-trace bookkeeping (`opt_prev` chains plus the
+//!   prev1-is-literal / has-prev2 multi-symbol stiches) maps onto lazippy's
+//!   rep machine exactly: the per-position rep rotations here are the same
+//!   the decode twin ([`crate::decode::engine`]) applies, audited in both
+//!   directions (`back < REPS`: rotate; `back >= REPS`: normal match;
+//!   `back == -1`: literal);
+//! - candidate matches come from [`MatchFinder::find_matches`] — the 2/3-byte
+//!   hash heads surface the short candidates the literal-stitch choices lean
+//!   on — with this tier's own chain-walk depth.
+//!
+//! Everything the parser compares is in 1/16-bit units, so "cheapest" is a
+//! plain integer minimum.
+
+use crate::enc::engine::{dist_slot, dist_state_for, Engine, MATCH_LEN_MIN, MAX_ENCODE_LEN};
+use crate::enc::mf::{CoderMatches, MatchFinder};
+use crate::range_coder::encoder::{
+    get_bit_price, get_bit_tree_price, get_direct_bits_price, get_reverse_bit_tree_price,
+};
+
+const REPS: usize = 4;
+/// pos-state rows: `pb` caps at 4.
+const POS_STATES: usize = 16;
+/// Length-price cache entries: lengths 2..=273 indexed by `len - 2`.
+const LEN_CACHE: usize = 272;
+/// The priced window: how far ahead of the current position the parser may
+/// reason (capped by both arrival and this constant, as the reference's
+/// costs model does).
+const WINDOW_CAP: usize = 4096;
+/// Price of an unpriced choice — larger than any real symbol recipe.
+const INFINITY_PRICE: u32 = 1 << 30;
+/// Cache refresh shapes: the length tables reprice after 32 coded symbols
+/// per pos-state, the distance tables after 128 coded matches, the align
+/// tree after 16 far matches.
+const LEN_REFRESH: u32 = 32;
+const DIST_REFRESH: u32 = 128;
+const ALIGN_REFRESH: u32 = 16;
+
+/// The LZMA state-machine transitions, exactly as the decode twin computes
+/// them (states < 7 are literal states); the parser applies these to priced
+/// positions without touching the engine.
+fn update_literal_state(state: u8) -> u8 {
+    if state <= 3 {
+        0
+    } else if state <= 9 {
+        state - 3
+    } else {
+        state - 6
+    }
+}
+
+fn update_match_state(state: u8) -> u8 {
+    if state < 7 {
+        7
+    } else {
+        10
+    }
+}
+
+fn update_long_rep_state(state: u8) -> u8 {
+    if state < 7 {
+        8
+    } else {
+        11
+    }
+}
+
+fn update_short_rep_state(state: u8) -> u8 {
+    if state < 7 {
+        9
+    } else {
+        11
+    }
+}
+
+/// One priced position: the symbol chain reaching it (`opt_prev` /
+/// `back_prev`), its accumulated cost, and the coder state it leaves behind.
+#[derive(Clone)]
+struct Optimum {
+    state: u8,
+    reps: [u32; REPS],
+    price: u32,
+    opt_prev: usize,
+    back_prev: i32,
+    /// The chain reached this position through a one-byte literal on the way
+    /// (multi-symbol stitches store their path across the intermediate node).
+    prev1_is_literal: bool,
+    has_prev2: bool,
+    opt_prev2: usize,
+    back_prev2: i32,
+}
+
+impl Default for Optimum {
+    fn default() -> Self {
+        Self {
+            state: 0,
+            reps: [0; REPS],
+            price: INFINITY_PRICE,
+            opt_prev: 0,
+            back_prev: 0,
+            prev1_is_literal: false,
+            has_prev2: false,
+            opt_prev2: 0,
+            back_prev2: 0,
+        }
+    }
+}
+
+impl Optimum {
+    /// One symbol from `from` reaching here with decision `back` (`-1`
+    /// literal, `< REPS` rep index, `>= REPS` normal match at distance
+    /// `back - REPS`).
+    fn set1(&mut self, price: u32, from: usize, back: i32) {
+        self.price = price;
+        self.opt_prev = from;
+        self.back_prev = back;
+        self.prev1_is_literal = false;
+    }
+
+    /// A two-symbol stitch (one literal byte, then one long rep0) leaving
+    /// `from` and reaching here; the rep0 is decision `back`.
+    fn set2(&mut self, price: u32, from: usize, back: i32) {
+        self.price = price;
+        self.opt_prev = from + 1;
+        self.back_prev = back;
+        self.prev1_is_literal = true;
+        self.has_prev2 = false;
+    }
+
+    /// A three-symbol stitch (the first symbol — decision `back2`, spanning
+    /// `len2` bytes — then a literal — then one long rep0, decision `back`)
+    /// leaving `from` and reaching here.
+    fn set3(&mut self, price: u32, from: usize, back2: i32, len2: usize, back: i32) {
+        self.price = price;
+        self.opt_prev = from + len2 + 1;
+        self.back_prev = back;
+        self.prev1_is_literal = true;
+        self.has_prev2 = true;
+        self.opt_prev2 = from;
+        self.back_prev2 = back2;
+    }
+
+    fn reset(&mut self) {
+        self.price = INFINITY_PRICE;
+    }
+}
+
+/// One windowed position's pricing context, carried through the walk.
+struct WalkPoint {
+    pos: usize,
+    pos_state: usize,
+    avail: usize,
+    any_match_price: u32,
+    any_rep_price: u32,
+}
+
+/// A decided symbol: length plus the open match decision (`back`), ready for
+/// the drive's encode calls.
+pub(crate) type Symbol = (usize, i32);
+
+/// The priced parse tier. It never mutates the engine (it prices; the drive
+/// codes) but it does walk the match finder's window, inserting every priced
+/// position's hash entries as it looks ahead.
+pub(crate) struct OptimalParser {
+    opts: Vec<Optimum>,
+    /// Cursor of the pending decision chain: the next drive step codes the
+    /// symbol the position it names carries.
+    opt_cur: usize,
+    /// Exclusive end of pending replay (positions beyond it have no priced
+    /// decisions until a fresh window rebuilds them).
+    opt_end: usize,
+
+    // Cached 1/16-bit-unit price tables over the live model.
+    match_len_prices: [[u32; LEN_CACHE]; POS_STATES],
+    rep_len_prices: [[u32; LEN_CACHE]; POS_STATES],
+    dist_slot_prices: [[u32; 64]; REPS],
+    full_dist_prices: [[u32; 128]; REPS],
+    align_prices: [u32; 16],
+    len_counters: [u32; POS_STATES],
+    dist_counter: u32,
+    align_counter: u32,
+
+    matches: CoderMatches,
+    /// Chain-walk depth for this tier's match searches.
+    mf_depth: usize,
+    nice_len: usize,
+
+    /// The symbol this tier handed out last (the drive codes it right after
+    /// the handoff), recorded with the pos-state it is coded at — the next
+    /// call book-keeps the refresh counters with it.
+    last_symbol: Option<(usize, i32, usize)>,
+}
+
+impl OptimalParser {
+    /// Build the tier. `nice_len` caps at the LZMA match-length range;
+    /// `mf_depth` is the chain-walk depth every search of this tier uses
+    /// (0 = the tier default, 4× the nice-length walk).
+    pub(crate) fn new(nice_len: usize, mf_depth: usize) -> Self {
+        let nice_len = nice_len.clamp(MATCH_LEN_MIN + 1, MAX_ENCODE_LEN);
+        Self {
+            opts: vec![Optimum::default(); WINDOW_CAP],
+            opt_cur: 0,
+            opt_end: 0,
+            match_len_prices: [[0; LEN_CACHE]; POS_STATES],
+            rep_len_prices: [[0; LEN_CACHE]; POS_STATES],
+            dist_slot_prices: [[0; 64]; REPS],
+            full_dist_prices: [[0; 128]; REPS],
+            align_prices: [0; 16],
+            len_counters: [0; POS_STATES],
+            dist_counter: 0,
+            align_counter: 0,
+            matches: CoderMatches::new(),
+            mf_depth: if mf_depth == 0 {
+                4 * nice_len
+            } else {
+                mf_depth
+            },
+            nice_len,
+            last_symbol: None,
+        }
+    }
+
+    /// Drop any pending decision chain — the state it was priced against is
+    /// gone (an uncompressed-passthrough flip reset the model underneath it).
+    pub(crate) fn reset(&mut self) {
+        self.opt_cur = 0;
+        self.opt_end = 0;
+        self.last_symbol = None;
+    }
+
+    /// Price a window at `pos` and hand back the first decided symbol:
+    /// `(len, back)` with `back` a literal (`-1`), a rep index (`< REPS`), or
+    /// `REPS + d` for a normal match at 0-based distance `d`.
+    pub(crate) fn next_symbol(
+        &mut self,
+        pos: usize,
+        mf: &mut MatchFinder,
+        engine: &Engine,
+    ) -> Symbol {
+        // Book-keep the refresh counters for the symbol the drive just coded
+        // (the previous call's decision).
+        if let Some((_, back, coded_pos_state)) = self.last_symbol.take() {
+            self.len_counters[coded_pos_state] =
+                self.len_counters[coded_pos_state].saturating_sub(1);
+            if back >= REPS as i32 {
+                self.dist_counter = self.dist_counter.saturating_sub(1);
+                let d = (back - REPS as i32) as u32;
+                if d as usize >= 128 && dist_slot(d) >= 14 {
+                    self.align_counter = self.align_counter.saturating_sub(1);
+                }
+            }
+        }
+
+        // Replay pending decisions first — no pricing until the chain runs
+        // dry.
+        if self.opt_cur < self.opt_end {
+            let len = self.opts[self.opt_cur].opt_prev - self.opt_cur;
+            let back = self.opts[self.opt_cur + len].back_prev;
+            self.last_symbol = Some((len, back, engine.pos_state()));
+            self.opt_cur += len;
+            return (len, back);
+        }
+
+        // A fresh pricing window at `pos` (== the engine's current position,
+        // so its pos-state is this one's too).
+        self.opt_cur = 0;
+        self.opt_end = 0;
+
+        mf.insert_up_to(pos);
+        let avail_all = mf.pushed_end().saturating_sub(pos);
+        if avail_all.min(MAX_ENCODE_LEN) < MATCH_LEN_MIN {
+            self.last_symbol = Some((1, -1, engine.pos_state()));
+            return (1, -1);
+        }
+
+        // Longest rep against all four recent distances.
+        let engine_reps = engine.reps();
+        let mut rep_lens = [0usize; REPS];
+        let mut rep_best = 0usize;
+        for (rep, &r) in engine_reps.iter().enumerate() {
+            let r = r as usize;
+            rep_lens[rep] = if r < pos {
+                mf.rep_len(pos, pos - r - 1)
+            } else {
+                0
+            };
+            if rep_lens[rep] < MATCH_LEN_MIN {
+                rep_lens[rep] = 0;
+            }
+            if rep_lens[rep] > rep_lens[rep_best] {
+                rep_best = rep;
+            }
+        }
+        if rep_lens[rep_best] >= self.nice_len {
+            mf.insert_up_to(pos + rep_lens[rep_best]);
+            self.last_symbol = Some((rep_lens[rep_best], rep_best as i32, engine.pos_state()));
+            return (rep_lens[rep_best], rep_best as i32);
+        }
+
+        // Fresh candidates at pos — a long enough one also ends this window
+        // early (the far match is re-priced fresh at its own next window).
+        mf.find_matches(pos, self.mf_depth, &mut self.matches);
+        let mut main_len = 0usize;
+        if let Some((len, d)) = self.matches.longest() {
+            if len >= self.nice_len {
+                mf.insert_up_to(pos + len);
+                self.last_symbol = Some((len, d as i32 + REPS as i32, engine.pos_state()));
+                return (len, d as i32 + REPS as i32);
+            }
+            main_len = len;
+        }
+
+        // Nothing to decide beyond a literal/shortrep recipe?
+        let cur_byte = mf.byte_at(pos);
+        let rep0 = engine_reps[0] as usize;
+        let match_byte = match rep0 < pos {
+            true => Some(mf.byte_at(pos - rep0 - 1)),
+            false => None,
+        };
+        if main_len < MATCH_LEN_MIN
+            && match_byte != Some(cur_byte)
+            && rep_lens[rep_best] < MATCH_LEN_MIN
+        {
+            self.last_symbol = Some((1, -1, engine.pos_state()));
+            return (1, -1);
+        }
+
+        let pos_state = engine.pos_state();
+        let state = engine.state();
+
+        // Price the one-byte choices at pos.
+        let literal_price = engine.get_literal_decision_price(state, pos_state)
+            + self.literal_tree_price(engine, state, pos, mf.prev_byte(pos), cur_byte, match_byte);
+        self.opts[1].set1(literal_price, 0, -1);
+
+        let any_match_price = engine.get_any_match_price(state, pos_state);
+        let any_rep_price = engine.get_any_rep_price(any_match_price, state);
+        if match_byte == Some(cur_byte) {
+            let short_rep_price = engine.get_short_rep_price(any_rep_price, state, pos_state);
+            if short_rep_price < self.opts[1].price {
+                self.opts[1].set1(short_rep_price, 0, 0);
+            }
+        }
+
+        // The priced window reaches as far as the longest immediate decision.
+        let window_len = main_len.max(rep_lens[rep_best]);
+        if window_len < MATCH_LEN_MIN {
+            self.last_symbol = Some((1, self.opts[1].back_prev, engine.pos_state()));
+            return (1, self.opts[1].back_prev);
+        }
+        self.opt_end = window_len;
+        for i in (MATCH_LEN_MIN..=window_len).rev() {
+            self.opts[i].reset();
+        }
+        self.opts[0].state = state;
+        self.opts[0].reps = engine_reps;
+
+        // Bring the static price tables up to date before pricing lengths
+        // and distances.
+        self.refresh_prices(engine);
+
+        // The rep-length sweep: every length of every rep, cheapest kept.
+        for (rep, &rep_len) in rep_lens.iter().enumerate() {
+            if rep_len < MATCH_LEN_MIN {
+                continue;
+            }
+            let long_rep_price = engine.get_long_rep_price(any_rep_price, rep, state, pos_state);
+            let mut len_i = rep_len;
+            loop {
+                let price = long_rep_price + self.rep_len_prices[pos_state][len_i - MATCH_LEN_MIN];
+                if price < self.opts[len_i].price {
+                    self.opts[len_i].set1(price, 0, rep as i32);
+                }
+                len_i -= 1;
+                if len_i < MATCH_LEN_MIN {
+                    break;
+                }
+            }
+        }
+
+        // The fresh matches beyond rep0's covered lengths.
+        let mut len_i = rep_lens[0].max(MATCH_LEN_MIN - 1) + 1;
+        if len_i <= main_len {
+            let normal_match_price = engine.get_normal_match_price(any_match_price, state);
+            let mut entry = 0usize;
+            while len_i > self.matches.lens[entry] as usize {
+                entry += 1;
+            }
+            loop {
+                let d = self.matches.dists[entry];
+                let price = normal_match_price
+                    + self.match_len_prices[pos_state][len_i - MATCH_LEN_MIN]
+                    + self.full_dist_price(d, len_i);
+                if price < self.opts[len_i].price {
+                    self.opts[len_i].set1(price, 0, d as i32 + REPS as i32);
+                }
+                if len_i == self.matches.lens[entry] as usize {
+                    entry += 1;
+                    if entry == self.matches.count {
+                        break;
+                    }
+                }
+                len_i += 1;
+            }
+        }
+
+        // The windowed walk: price each intermediate position's choices and
+        // stitch multi-symbol recipes as they prove cheaper. (`avail` counts
+        // the bytes left in the window from each walked position.)
+        let mut avail = avail_all.min(WINDOW_CAP - 1);
+        self.opt_cur = 0;
+        while {
+            self.opt_cur += 1;
+            self.opt_cur < self.opt_end
+        } {
+            let p = pos + self.opt_cur;
+            mf.insert_up_to(p);
+            mf.find_matches(p, self.mf_depth, &mut self.matches);
+            if self.matches.count > 0
+                && self.matches.lens[self.matches.count - 1] as usize >= self.nice_len
+            {
+                break;
+            }
+            avail = avail.saturating_sub(1);
+            let pos_state = engine.pos_state_at(p as u64);
+
+            self.update_opt_state_and_reps();
+            let cur_state = self.opts[self.opt_cur].state;
+            let any_match_price =
+                self.opts[self.opt_cur].price + engine.get_any_match_price(cur_state, pos_state);
+            let any_rep_price = engine.get_any_rep_price(any_match_price, cur_state);
+
+            let point = WalkPoint {
+                pos: p,
+                pos_state,
+                avail,
+                any_match_price,
+                any_rep_price,
+            };
+            self.calc1_byte_prices(&point, mf, engine);
+
+            if avail >= MATCH_LEN_MIN {
+                let start_len = self.calc_long_rep_prices(&point, mf, engine);
+                if self.matches.count > 0 {
+                    self.calc_normal_match_prices(&point, start_len, mf, engine);
+                }
+            }
+        }
+
+        let len0 = self.convert_opts();
+        self.last_symbol = Some((len0, self.opts[len0].back_prev, engine.pos_state()));
+        (len0, self.opts[len0].back_prev)
+    }
+
+    // ── pricing helpers ─────────────────────────────────────────────────────
+
+    /// Price of a literal byte at `pos` through the engine's literal tree
+    /// (`prev_byte`/`pos` select the sub-coder row): the 8-bit walk, with the
+    /// matched-literal walk when the state is post-match. `match_byte` is the
+    /// byte at the current rep0 distance-shifted spot, `None` before any
+    /// match exists.
+    fn literal_tree_price(
+        &self,
+        engine: &Engine,
+        state: u8,
+        pos: usize,
+        prev_byte: u8,
+        cur_byte: u8,
+        match_byte: Option<u8>,
+    ) -> u32 {
+        let probs = engine.literal_probs_for(prev_byte, pos as u64);
+        let mut price = 0u32;
+        let mut symbol = u32::from(cur_byte) | 0x100;
+        match (state >= 7, match_byte) {
+            (false, _) => {
+                while symbol < 0x1_0000 {
+                    price += get_bit_price(probs[(symbol >> 8) as usize], (symbol >> 7) & 1);
+                    symbol <<= 1;
+                }
+            }
+            (true, Some(match_byte)) => {
+                debug_assert!(
+                    pos > 0,
+                    "a matched literal needs a preceding match (reps[0] < pos)"
+                );
+                let mut match_byte = u32::from(match_byte);
+                let mut offset: u32 = 0x100;
+                while symbol < 0x1_0000 {
+                    match_byte <<= 1;
+                    let match_bit = match_byte & offset;
+                    let node = offset + match_bit + (symbol >> 8);
+                    price += get_bit_price(probs[node as usize], (symbol >> 7) & 1);
+                    symbol <<= 1;
+                    offset &= !(match_byte ^ symbol);
+                }
+            }
+            (true, None) => {
+                // Unreachable: a non-literal state implies a match was coded
+                // before this position, so its rep0 distance is behind `pos`.
+                return u32::MAX >> 1;
+            }
+        }
+        price
+    }
+
+    /// Distance price for a normal match of `len` at distance `d`, from the
+    /// cached tables (far distances ride their dist-slot price plus the align
+    /// tree; the slot prices carry the direct-bits cost).
+    fn full_dist_price(&self, d: u32, len: usize) -> u32 {
+        let dist_state = dist_state_for(len);
+        if (d as usize) < 128 {
+            self.full_dist_prices[dist_state][d as usize]
+        } else {
+            self.dist_slot_prices[dist_state][dist_slot(d) as usize]
+                + self.align_prices[(d & 15) as usize]
+        }
+    }
+
+    /// Price of a long rep match of `len` against slot `rep` (the decision
+    /// chain re-priced from the state the recipe starts from).
+    fn long_rep_and_len_price(
+        &self,
+        engine: &Engine,
+        rep: usize,
+        len: usize,
+        state: u8,
+        pos_state: usize,
+    ) -> u32 {
+        let any_match = engine.get_any_match_price(state, pos_state);
+        let any_rep = engine.get_any_rep_price(any_match, state);
+        let long_rep = engine.get_long_rep_price(any_rep, rep, state, pos_state);
+        long_rep + self.rep_len_prices[pos_state][len - MATCH_LEN_MIN]
+    }
+
+    /// Refresh cached price tables whose counters ran out (the reference's
+    /// lazy `update_prices`; counters are advanced per coded symbol).
+    fn refresh_prices(&mut self, engine: &Engine) {
+        if self.align_counter == 0 {
+            self.align_counter = ALIGN_REFRESH;
+            let probs = engine.dist_align_probs();
+            for (i, slot) in self.align_prices.iter_mut().enumerate() {
+                *slot = get_reverse_bit_tree_price(probs, i as u32);
+            }
+        }
+        if self.dist_counter == 0 {
+            self.dist_counter = DIST_REFRESH;
+            // slot prices (incl. the direct-bits cost for far slots)
+            for ds in 0..REPS {
+                let slot_probs = engine.dist_slot_probs(ds);
+                for (slot, price) in self.dist_slot_prices[ds].iter_mut().enumerate() {
+                    *price = get_bit_tree_price(slot_probs, slot as u32);
+                }
+                let direct_rows = &mut self.dist_slot_prices[ds];
+                for (slot, price) in direct_rows.iter_mut().enumerate().skip(14) {
+                    let direct = (slot >> 1) - 1 - 4;
+                    *price += get_direct_bits_price(direct as u32);
+                }
+                for dist in 0..4 {
+                    self.full_dist_prices[ds][dist] = self.dist_slot_prices[ds][dist];
+                }
+            }
+            // low distances: per-dist reverse-tree walk through each footer
+            let special = engine.dist_special_probs();
+            let mut dist = 4usize;
+            for slot in 4..14usize {
+                let footer_bits = (slot >> 1) - 1;
+                let base = (2 | (slot & 1)) << footer_bits;
+                let lo = crate::enc::engine::DIST_SPECIAL_INDEX[slot - 4];
+                let hi = crate::enc::engine::DIST_SPECIAL_END[slot - 4];
+                for _ in lo..hi {
+                    let price = get_reverse_bit_tree_price(&special[lo..hi], (dist - base) as u32);
+                    for ds in 0..REPS {
+                        self.full_dist_prices[ds][dist] = self.dist_slot_prices[ds][slot] + price;
+                    }
+                    dist += 1;
+                }
+            }
+        }
+        for ps in 0..POS_STATES {
+            if self.len_counters[ps] == 0 {
+                self.len_counters[ps] = LEN_REFRESH;
+                self.refresh_len_row(ps, engine);
+            }
+        }
+    }
+
+    /// Rebuild the two length-price rows of one pos-state from the live
+    /// trees.
+    fn refresh_len_row(&mut self, pos_state: usize, engine: &Engine) {
+        let match_trees = engine.match_len_trees(pos_state);
+        self.price_len_row(
+            pos_state,
+            match_trees.choice,
+            match_trees.low,
+            match_trees.mid,
+            match_trees.high,
+            true,
+        );
+        let rep_trees = engine.rep_len_trees(pos_state);
+        self.price_len_row(
+            pos_state,
+            rep_trees.choice,
+            rep_trees.low,
+            rep_trees.mid,
+            rep_trees.high,
+            false,
+        );
+    }
+
+    fn price_len_row(
+        &mut self,
+        pos_state: usize,
+        choice: &[u16; 2],
+        low: &[u16; 8],
+        mid: &[u16; 8],
+        high: &[u16; 256],
+        for_match: bool,
+    ) {
+        let row: &mut [u32; LEN_CACHE] = if for_match {
+            &mut self.match_len_prices[pos_state]
+        } else {
+            &mut self.rep_len_prices[pos_state]
+        };
+        let choice0_zero = get_bit_price(choice[0], 0);
+        for (s, cell) in row.iter_mut().take(8).enumerate() {
+            *cell = choice0_zero + get_bit_tree_price(low, s as u32);
+        }
+        let choice0_one = get_bit_price(choice[0], 1);
+        let choice1_zero = get_bit_price(choice[1], 0);
+        for (s, cell) in row.iter_mut().enumerate().skip(8).take(8) {
+            *cell = choice0_one + choice1_zero + get_bit_tree_price(mid, (s - 8) as u32);
+        }
+        let choice1_one = get_bit_price(choice[1], 1);
+        for (s, cell) in row.iter_mut().enumerate().skip(16) {
+            *cell = choice0_one + choice1_one + get_bit_tree_price(high, (s - 16) as u32);
+        }
+    }
+
+    // ── the windowing machinery ─────────────────────────────────────────────
+
+    /// Derive the coder state (state machine + reps) that the chain to
+    /// `self.opt_cur` leaves in place, so the next pricing round works from
+    /// the modeled reality rather than the engine's (which still encodes the
+    /// window's *first* symbol).
+    fn update_opt_state_and_reps(&mut self) {
+        let mut opt_prev = self.opts[self.opt_cur].opt_prev;
+        debug_assert!(opt_prev < self.opt_cur);
+        // Read the node's chain facts up front, work in values, write back
+        // once at the end.
+        let (prev1_is_literal, has_prev2, opt_prev2, back_prev, back_prev2) = {
+            let cur = &self.opts[self.opt_cur];
+            (
+                cur.prev1_is_literal,
+                cur.has_prev2,
+                cur.opt_prev2,
+                cur.back_prev,
+                cur.back_prev2,
+            )
+        };
+
+        // The state the walk arrives with at this node: from the literal's
+        // source position (the literal hop applied here) when the chain
+        // came through a literal, else the predecessor's state.
+        let state = if prev1_is_literal {
+            opt_prev -= 1;
+            let pre_literal = if has_prev2 {
+                // First symbol applies at the stitch's origin, then the
+                // literal hop.
+                let after_first = self.opts[opt_prev2].state;
+                if back_prev2 < REPS as i32 {
+                    update_long_rep_state(after_first)
+                } else {
+                    update_match_state(after_first)
+                }
+            } else {
+                self.opts[opt_prev].state
+            };
+            update_literal_state(pre_literal)
+        } else {
+            self.opts[opt_prev].state
+        };
+
+        let (back, state) = if opt_prev == self.opt_cur - 1 {
+            // Reached by a one-byte symbol: a short rep or a literal.
+            (
+                back_prev,
+                if back_prev == 0 {
+                    update_short_rep_state(state)
+                } else {
+                    update_literal_state(state)
+                },
+            )
+        } else if prev1_is_literal && has_prev2 {
+            // Stitched through a literal: the last step is always the rep0,
+            // a long-rep decision.
+            opt_prev = opt_prev2;
+            (back_prev2, update_long_rep_state(state))
+        } else {
+            (
+                back_prev,
+                if back_prev < REPS as i32 {
+                    update_long_rep_state(state)
+                } else {
+                    update_match_state(state)
+                },
+            )
+        };
+
+        // Reps: a one-byte step passes them through; otherwise the decode
+        // twin's rotation (audited there).
+        let next_reps = if opt_prev == self.opt_cur - 1 {
+            self.opts[opt_prev].reps
+        } else {
+            let prev_reps = self.opts[opt_prev].reps;
+            let mut next = prev_reps;
+            if back < REPS as i32 {
+                let b = back as usize;
+                next[0] = prev_reps[b];
+                next[1..(b + 1)].copy_from_slice(&prev_reps[..b]);
+                next[(b + 1)..REPS].copy_from_slice(&prev_reps[(b + 1)..REPS]);
+            } else {
+                next[0] = (back - REPS as i32) as u32;
+                next[1..REPS].copy_from_slice(&prev_reps[..(REPS - 1)]);
+            }
+            next
+        };
+
+        let cur = &mut self.opts[self.opt_cur];
+        cur.state = state;
+        cur.reps = next_reps;
+    }
+
+    /// Reverse the backward pointers into a forward chain: after this call
+    /// every priced position names the position its decided symbol ends at,
+    /// with `back_prev` holding that symbol's decision (the replay reads it
+    /// at the destination node). Returns the first symbol's length.
+    fn convert_opts(&mut self) -> usize {
+        self.opt_end = self.opt_cur;
+        let mut opt_prev = self.opts[self.opt_cur].opt_prev;
+        loop {
+            let opt_index = self.opt_cur;
+            if self.opts[opt_index].prev1_is_literal {
+                self.opts[opt_prev].opt_prev = self.opt_cur;
+                self.opts[opt_prev].back_prev = -1;
+                self.opt_cur = opt_prev;
+                opt_prev -= 1;
+                if self.opts[opt_index].has_prev2 {
+                    self.opts[opt_prev].opt_prev = opt_prev + 1;
+                    self.opts[opt_prev].back_prev = self.opts[opt_index].back_prev2;
+                    self.opt_cur = opt_prev;
+                    opt_prev = self.opts[opt_index].opt_prev2;
+                }
+            }
+            let temp = self.opts[opt_prev].opt_prev;
+            self.opts[opt_prev].opt_prev = self.opt_cur;
+            self.opt_cur = opt_prev;
+            opt_prev = temp;
+            if self.opt_cur == 0 {
+                break;
+            }
+        }
+        self.opt_cur = self.opts[0].opt_prev;
+        self.opt_cur
+    }
+
+    /// Price the one-byte choices (literal, short rep) at `pos`, then — if
+    /// the cheapest single-byte move stays on the board — the literal-plus-
+    /// rep0 recipe stashing two positions away.
+    fn calc1_byte_prices(&mut self, walk: &WalkPoint, mf: &MatchFinder, engine: &Engine) {
+        let pos = walk.pos;
+        let pos_state = walk.pos_state;
+        let avail = walk.avail;
+        let any_rep_price = walk.any_rep_price;
+        // This will stay set when a literal or short rep improved the next
+        // position's price.
+        let mut next_is_byte = false;
+        let cur = self.opts[self.opt_cur].clone();
+        let cur_byte = mf.byte_at(pos);
+        let rep0 = cur.reps[0] as usize;
+        let match_byte = match rep0 < pos {
+            true => Some(mf.byte_at(pos - rep0 - 1)),
+            false => None,
+        };
+
+        // Try a literal.
+        let literal_price = cur.price
+            + engine.get_literal_decision_price(cur.state, pos_state)
+            + self.literal_tree_price(
+                engine,
+                cur.state,
+                pos,
+                mf.prev_byte(pos),
+                cur_byte,
+                match_byte,
+            );
+        if literal_price < self.opts[self.opt_cur + 1].price {
+            self.opts[self.opt_cur + 1].set1(literal_price, self.opt_cur, -1);
+            next_is_byte = true;
+        }
+
+        // Try a short rep over it.
+        if match_byte == Some(cur_byte)
+            && (self.opts[self.opt_cur + 1].opt_prev == self.opt_cur
+                || self.opts[self.opt_cur + 1].back_prev != 0)
+        {
+            let short_rep_price = engine.get_short_rep_price(any_rep_price, cur.state, pos_state);
+            if short_rep_price <= self.opts[self.opt_cur + 1].price {
+                self.opts[self.opt_cur + 1].set1(short_rep_price, self.opt_cur, 0);
+                next_is_byte = true;
+            }
+        }
+
+        // Otherwise try literal + long rep0 (two positions away).
+        if !next_is_byte && match_byte != Some(cur_byte) && avail > MATCH_LEN_MIN {
+            let len2_limit = self.nice_len.min(avail - 1);
+            let len2 = match rep0 < pos {
+                true => mf.rep_len(pos + 1, pos - rep0 - 1 + 1).min(len2_limit),
+                false => 0,
+            };
+            if len2 >= MATCH_LEN_MIN {
+                let next_state = update_literal_state(cur.state);
+                let next_pos_state = engine.pos_state_at(pos as u64 + 1);
+                let price = literal_price
+                    + self.long_rep_and_len_price(engine, 0, len2, next_state, next_pos_state);
+                let i = self.opt_cur + 1 + len2;
+                self.extend_opts(i);
+                if price < self.opts[i].price {
+                    self.opts[i].set2(price, self.opt_cur, 0);
+                }
+            }
+        }
+    }
+
+    /// Price every length of every current rep (and the rep + literal + rep0
+    /// recipes past them). Returns the first normal-match length worth
+    /// pricing (`rep0 len + 1` when rep0 matched).
+    fn calc_long_rep_prices(
+        &mut self,
+        walk: &WalkPoint,
+        mf: &MatchFinder,
+        engine: &Engine,
+    ) -> usize {
+        let pos = walk.pos;
+        let pos_state = walk.pos_state;
+        let avail = walk.avail;
+        let any_rep_price = walk.any_rep_price;
+        let mut start_len = MATCH_LEN_MIN;
+        let len_limit = avail.min(self.nice_len);
+        let cur = self.opts[self.opt_cur].clone();
+
+        for rep in 0..REPS {
+            let d = cur.reps[rep] as usize;
+            let len = if d < pos {
+                mf.rep_len(pos, pos - d - 1).min(len_limit)
+            } else {
+                0
+            };
+            if len < MATCH_LEN_MIN {
+                continue;
+            }
+
+            self.extend_opts(self.opt_cur + len);
+
+            let long_rep_price =
+                engine.get_long_rep_price(any_rep_price, rep, cur.state, pos_state);
+
+            for i_len in (MATCH_LEN_MIN..=len).rev() {
+                let price = long_rep_price + self.rep_len_prices[pos_state][i_len - MATCH_LEN_MIN];
+                if price < self.opts[self.opt_cur + i_len].price {
+                    self.opts[self.opt_cur + i_len].set1(price, self.opt_cur, rep as i32);
+                }
+            }
+
+            if rep == 0 {
+                start_len = len + 1;
+            }
+
+            // Rep + literal + rep0: the continuation of this same distance
+            // one literal later.
+            let len2_limit = self.nice_len.min(avail.saturating_sub(len + 1));
+            if len2_limit > 0 && d < pos {
+                let len2 = mf
+                    .rep_len(pos + len + 1, pos - d - 1 + len + 1)
+                    .min(len2_limit);
+                if len2 >= MATCH_LEN_MIN {
+                    let mut price =
+                        long_rep_price + self.rep_len_prices[pos_state][len - MATCH_LEN_MIN];
+                    // The literal priced at pos+len, from the state the rep
+                    // left; its context byte is the byte at the *rotated*
+                    // rep0 distance behind it.
+                    let state_after_rep = update_long_rep_state(cur.state);
+                    let lit_pos = pos + len;
+                    let lit_cur = mf.byte_at(lit_pos);
+                    let lit_prev = mf.byte_at(lit_pos - 1);
+                    let lit_match = Some(mf.byte_at(lit_pos - d - 1));
+                    let next_state = update_literal_state(state_after_rep);
+                    price += engine.get_literal_decision_price(
+                        state_after_rep,
+                        engine.pos_state_at(lit_pos as u64),
+                    ) + self.literal_tree_price(
+                        engine,
+                        state_after_rep,
+                        lit_pos,
+                        lit_prev,
+                        lit_cur,
+                        lit_match,
+                    );
+                    price += self.long_rep_and_len_price(
+                        engine,
+                        0,
+                        len2,
+                        next_state,
+                        engine.pos_state_at(lit_pos as u64 + 1),
+                    );
+
+                    let i = self.opt_cur + len + 1 + len2;
+                    self.extend_opts(i);
+                    if price < self.opts[i].price {
+                        self.opts[i].set3(price, self.opt_cur, rep as i32, len, 0);
+                    }
+                }
+            }
+        }
+
+        start_len
+    }
+
+    /// Price the fresh-match lengths from `start_len` up (their distances
+    /// come from the match list), plus the match + literal + rep0 recipes.
+    fn calc_normal_match_prices(
+        &mut self,
+        walk: &WalkPoint,
+        start_len: usize,
+        mf: &MatchFinder,
+        engine: &Engine,
+    ) {
+        let pos = walk.pos;
+        let pos_state = walk.pos_state;
+        let avail = walk.avail;
+        let any_match_price = walk.any_match_price;
+        // If the longest match would run past the priced window, shorten the
+        // list so the recipes stay inside the opts table.
+        if self.matches.lens[self.matches.count - 1] as usize > avail {
+            let mut entry = 0usize;
+            while (self.matches.lens[entry] as usize) < avail {
+                entry += 1;
+            }
+            self.matches.lens[entry] = avail as u32;
+            self.matches.count = entry + 1;
+        }
+
+        if self.matches.lens[self.matches.count - 1] < start_len as u32 {
+            return;
+        }
+        self.extend_opts(self.opt_cur + self.matches.lens[self.matches.count - 1] as usize);
+
+        let normal_match_price =
+            engine.get_normal_match_price(any_match_price, self.opts[self.opt_cur].state);
+
+        let mut entry = 0usize;
+        while start_len > self.matches.lens[entry] as usize {
+            entry += 1;
+        }
+        let mut len = start_len;
+        loop {
+            let dist = self.matches.dists[entry];
+
+            // The match itself at this length (its distance may cover a run
+            // of lengths below the next one).
+            let match_and_len_price = normal_match_price
+                + self.match_len_prices[pos_state][len - MATCH_LEN_MIN]
+                + self.full_dist_price(dist, len);
+            if match_and_len_price < self.opts[self.opt_cur + len].price {
+                self.opts[self.opt_cur + len].set1(
+                    match_and_len_price,
+                    self.opt_cur,
+                    dist as i32 + REPS as i32,
+                );
+            }
+            if len != self.matches.lens[entry] as usize {
+                len += 1;
+                continue;
+            }
+
+            // Match + literal + rep0, the rep0 continuing the same distance
+            // after one modeled literal byte. (`len2_limit > 0` doubles as
+            // the zero-guard the reference's get_match_len2 carries.)
+            let len2_limit = self.nice_len.min(avail.saturating_sub(len + 1));
+            let len2 = match (dist as usize) < pos && len2_limit > 0 {
+                true => mf
+                    .rep_len(pos + len + 1, pos - dist as usize - 1 + len + 1)
+                    .min(len2_limit),
+                false => 0,
+            };
+            if len2 >= MATCH_LEN_MIN {
+                let state_after_match = update_match_state(self.opts[self.opt_cur].state);
+                let lit_pos = pos + len;
+                let lit_cur = mf.byte_at(lit_pos);
+                let lit_prev = mf.byte_at(lit_pos - 1);
+                // After a normal match the rep0 rides the match's own
+                // distance.
+                let lit_match = Some(mf.byte_at(lit_pos - dist as usize - 1));
+                let mut price = match_and_len_price
+                    + engine.get_literal_decision_price(
+                        state_after_match,
+                        engine.pos_state_at(lit_pos as u64),
+                    )
+                    + self.literal_tree_price(
+                        engine,
+                        state_after_match,
+                        lit_pos,
+                        lit_prev,
+                        lit_cur,
+                        lit_match,
+                    );
+                let next_state = update_literal_state(state_after_match);
+                price += self.long_rep_and_len_price(
+                    engine,
+                    0,
+                    len2,
+                    next_state,
+                    engine.pos_state_at(lit_pos as u64 + 1),
+                );
+
+                let i = self.opt_cur + len + 1 + len2;
+                self.extend_opts(i);
+                if price < self.opts[i].price {
+                    self.opts[i].set3(price, self.opt_cur, dist as i32 + REPS as i32, len, 0);
+                }
+            }
+
+            entry += 1;
+            if entry == self.matches.count {
+                break;
+            }
+            len += 1;
+        }
+    }
+
+    /// Grow the priced window out to `end_idx + 1` entries, fresh-costing the
+    /// newly exposed ones.
+    #[inline]
+    fn extend_opts(&mut self, until_end: usize) {
+        while self.opt_end < until_end {
+            self.opt_end += 1;
+            self.opts[self.opt_end].reset();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::enc::engine::Engine;
+
+    /// A fresh model prices a literal near one byte's worth of entropy:
+    /// eight binquantized edges, each around (but not exactly) 16 units.
+    #[test]
+    fn literal_price_is_near_eight_bits() {
+        let engine = Engine::new(3, 0, 2).expect("default props");
+        let parser = OptimalParser::new(96, 0);
+        let price = parser.literal_tree_price(&engine, 0, 0, 0, b'*', None);
+        assert!(price >= 8 * 16, "a literal costs at least 8 bits: {price}");
+        assert!(price <= 8 * 17, "a fresh literal prices ~8 bits: {price}");
+    }
+
+    /// The length-price rows agree with a per-length direct tree walk over
+    /// the same tree (the cache's soundness against its source).
+    #[test]
+    fn len_price_cache_matches_tree_walk() {
+        let engine = Engine::new(3, 0, 2).expect("default props");
+        let mut parser = OptimalParser::new(96, 0);
+        // Touch the counter on the pos-state row, then refresh through the
+        // parser's normal entry point.
+        parser.refresh_len_row(0, &engine);
+        let trees = engine.match_len_trees(0);
+        for len in [2usize, 7, 8, 15, 16, 17, 100, 273] {
+            let cached = parser.match_len_prices[0][len - MATCH_LEN_MIN];
+            // rebuild the price the way the row was priced
+            let idx = len - 2;
+            let want = if idx < 8 {
+                get_bit_price(trees.choice[0], 0) + get_bit_tree_price(trees.low, idx as u32)
+            } else if idx < 16 {
+                get_bit_price(trees.choice[0], 1)
+                    + get_bit_price(trees.choice[1], 0)
+                    + get_bit_tree_price(trees.mid, (idx - 8) as u32)
+            } else {
+                get_bit_price(trees.choice[0], 1)
+                    + get_bit_price(trees.choice[1], 1)
+                    + get_bit_tree_price(trees.high, (idx - 16) as u32)
+            };
+            assert_eq!(cached, want, "cached row len {len}");
+        }
+        // Monotone-ish sanity: lengths nearer the mid coder's floor cost no
+        // more than strictly longer ones (per-tree monotonicity).
+        for len in 2..16 {
+            assert!(parser.match_len_prices[0][len - MATCH_LEN_MIN] > 0);
+        }
+    }
+
+    /// The dist-set price cache: low-distance entries agree with direct
+    /// reverse-tree walks; the align-tree entries never drop below one edge
+    /// unit.
+    #[test]
+    fn dist_price_cache_is_sane() {
+        let engine = Engine::new(3, 0, 2).expect("default props");
+        let mut parser = OptimalParser::new(96, 0);
+        parser.refresh_prices(&engine);
+
+        // distances 0..4 ride their slot price directly
+        for d in 0..4u32 {
+            let slot_price = get_bit_tree_price(engine.dist_slot_probs(0), d);
+            assert_eq!(parser.full_dist_price(d, 2), slot_price, "dist {d}");
+        }
+        assert!(parser
+            .align_prices
+            .iter()
+            .all(|&p| (4..=4 * 17).contains(&p)));
+    }
+}

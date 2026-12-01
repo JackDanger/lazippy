@@ -153,6 +153,46 @@ fn oracle_7zz_accepts_lazippy_encode() {
     assert_eq!(decoded, text, "7zz decoded the lc1/lp2 stream differently");
 }
 
+/// 7zz acceptance for the priced (optimal-parse) tier: a stream written by
+/// `encode_lzma_raw_optimal`, framed the same 13-byte-header way, must
+/// decode byte-identically through `7zz e -so`. The priced parse makes
+/// parse choices the greedy tier never would (literal + rep stitches), so
+/// this direction pins its stream against the reference decoder.
+#[test]
+#[ignore = "oracle: needs 7zz; run with --include-ignored oracle"]
+fn oracle_7zz_accepts_priced_parse_encode() {
+    let Some(seven_zip) = seven_zz_path() else {
+        eprintln!("[skip] 7zz not on PATH — oracle test skipped");
+        return;
+    };
+
+    let text: Vec<u8> = b"LZMA yields real repetition patterns. ".repeat(1024);
+    let random = crate::tests::fixtures::random_seeded(65_536);
+
+    for dict_size in [1usize << 14, 1 << 20] {
+        for (name, input) in [("text", &text), ("random", &random)] {
+            let (props, stream) =
+                crate::enc::encode_lzma_raw_optimal(input, 3, 0, 2, dict_size as u32, false, 256)
+                    .unwrap_or_else(|e| panic!("priced encode {name}: {e:?}"));
+
+            assert_eq!(props, 93, "{name}: default props byte");
+
+            // Frame the raw stream as a 7z folder would present it.
+            let mut lzma = vec![props];
+            lzma.extend_from_slice(&(dict_size as u32).to_le_bytes());
+            lzma.extend_from_slice(&(input.len() as u64).to_le_bytes());
+            lzma.extend_from_slice(&stream);
+
+            let decoded =
+                seven_zz_decode_lzma(&seven_zip, &lzma, &format!("priced-{name}-{dict_size}"));
+            assert_eq!(
+                &decoded, input,
+                "{name} dict {dict_size}: 7zz decoded the priced-parse stream differently"
+            );
+        }
+    }
+}
+
 /// 7zz acceptance for the 7z-shaped production stream: `encode_7z`'s raw
 /// LZMA1 + 5-byte props blob, framed in a 13-byte header that declares the
 /// true size (exactly how a 7z folder presents it: known length, no

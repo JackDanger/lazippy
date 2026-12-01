@@ -8,6 +8,7 @@
 //! path reads a raw byte slice and fills an exact-capacity output vector —
 //! no `Read`/`Write` trait layer, no generic plumbing.
 
+use super::attr;
 use super::dict::Dict;
 use crate::error::{LazippyError, LazippyResult};
 use crate::range_coder::decoder::RangeDecoder;
@@ -198,10 +199,12 @@ impl Engine {
             }
             let pos_state = (self.global_pos & self.pos_mask as u64) as usize;
             let bit = rc.decode_bit(&mut self.is_match[self.state as usize][pos_state]);
+            attr::bump(attr::SLOT_IS_MATCH, 1);
             if bit == 0 {
                 self.decode_literal(rc, dict, out);
             } else {
                 let rep_bit = rc.decode_bit(&mut self.is_rep[self.state as usize]);
+                attr::bump(attr::SLOT_REP_DECISION, 1);
                 if rep_bit == 0 {
                     self.decode_match(rc, dict, out, pos_state)?;
                 } else {
@@ -223,10 +226,12 @@ impl Engine {
         while !self.end_marker {
             let pos_state = (self.global_pos & self.pos_mask as u64) as usize;
             let bit = rc.decode_bit(&mut self.is_match[self.state as usize][pos_state]);
+            attr::bump(attr::SLOT_IS_MATCH, 1);
             if bit == 0 {
                 self.decode_literal(rc, dict, out);
             } else {
                 let rep_bit = rc.decode_bit(&mut self.is_rep[self.state as usize]);
+                attr::bump(attr::SLOT_REP_DECISION, 1);
                 if rep_bit == 0 {
                     self.decode_match(rc, dict, out, pos_state)?;
                 } else {
@@ -239,6 +244,7 @@ impl Engine {
 
     #[inline(always)]
     fn decode_literal(&mut self, rc: &mut RangeDecoder, dict: &mut Dict, out: &mut Vec<u8>) {
+        attr::bump(attr::SLOT_SYM_LITERAL, 1);
         let prev = dict.get_byte(0);
         let in_literal_state = self.state_is_literal();
         let reps0 = self.reps[0];
@@ -265,6 +271,7 @@ impl Engine {
             while symbol < 0x100 {
                 symbol = (symbol << 1) | rc.decode_bit(&mut probs[symbol as usize]);
             }
+            attr::bump(attr::SLOT_LIT_NORMAL, 8);
         } else {
             let mut match_byte = dict.get_byte(reps0 as usize) as u32;
             let mut offset: u32 = 0x100;
@@ -275,6 +282,7 @@ impl Engine {
                 symbol = (symbol << 1) | bit;
                 offset &= (0u32.wrapping_sub(bit)) ^ !match_bit;
             }
+            attr::bump(attr::SLOT_LIT_MATCHED, 8);
         }
         let byte = symbol as u8;
         dict.push_literal(byte, out);
@@ -290,6 +298,7 @@ impl Engine {
         out: &mut Vec<u8>,
         pos_state: usize,
     ) -> LazippyResult<()> {
+        attr::bump(attr::SLOT_SYM_MATCH, 1);
         self.update_match_state();
         self.reps[3] = self.reps[2];
         self.reps[2] = self.reps[1];
@@ -299,6 +308,7 @@ impl Engine {
 
         let dist_state = dist_state_for(len);
         let slot = rc.decode_bit_tree(&mut self.dist_slots[dist_state]);
+        attr::bump(attr::SLOT_DIST_SLOT, 6);
 
         let mut dist: u32;
         if (slot as usize) < DIST_MODEL_START {
@@ -311,9 +321,12 @@ impl Engine {
                 let lo = DIST_SPECIAL_INDEX[column];
                 let hi = DIST_SPECIAL_END[column];
                 dist += rc.decode_reverse_bit_tree(&mut self.dist_special[lo..hi]);
+                attr::bump(attr::SLOT_DIST_SPECIAL, (hi - lo) as u64);
             } else {
                 dist += (rc.decode_direct_bits(limit - ALIGN_BITS as u32)) << ALIGN_BITS;
                 dist += rc.decode_reverse_bit_tree(&mut self.dist_align);
+                attr::bump(attr::SLOT_DIST_DIRECT, (limit - ALIGN_BITS as u32) as u64);
+                attr::bump(attr::SLOT_DIST_ALIGN, 4);
             }
         }
 
@@ -333,6 +346,7 @@ impl Engine {
         self.reps[0] = dist;
         let dist_us = dist as usize;
         dict.repeat(dist_us, len as usize, out)?;
+        attr::bump(attr::SLOT_DICT_MATCH_BYTES, len as u64);
         self.global_pos += len as u64;
         Ok(())
     }
@@ -345,23 +359,33 @@ impl Engine {
         out: &mut Vec<u8>,
         pos_state: usize,
     ) -> LazippyResult<()> {
+        attr::bump(attr::SLOT_SYM_REP_MATCH, 1);
         if rc.decode_bit(&mut self.is_rep0[self.state as usize]) == 0 {
+            attr::bump(attr::SLOT_REP_DECISION, 1);
             if rc.decode_bit(&mut self.is_rep0_long[self.state as usize][pos_state]) == 0 {
+                attr::bump(attr::SLOT_REP_DECISION, 1);
+                attr::bump(attr::SLOT_SYM_SHORT_REP, 1);
                 self.update_short_rep_state();
                 // A short rep is a 1-byte match at `reps[0]`.
                 dict.repeat(self.reps[0] as usize, 1, out)?;
                 self.global_pos += 1;
                 return Ok(());
             }
+            attr::bump(attr::SLOT_REP_DECISION, 1);
         } else {
+            attr::bump(attr::SLOT_REP_DECISION, 1);
             let s = self.state as usize;
             let tmp: u32;
             if rc.decode_bit(&mut self.is_rep1[s]) == 0 {
+                attr::bump(attr::SLOT_REP_DECISION, 1);
                 tmp = self.reps[1];
             } else {
+                attr::bump(attr::SLOT_REP_DECISION, 1);
                 if rc.decode_bit(&mut self.is_rep2[s]) == 0 {
+                    attr::bump(attr::SLOT_REP_DECISION, 1);
                     tmp = self.reps[2];
                 } else {
+                    attr::bump(attr::SLOT_REP_DECISION, 1);
                     tmp = self.reps[3];
                     self.reps[3] = self.reps[2];
                 }
@@ -375,6 +399,7 @@ impl Engine {
         let len = self.rep_len.decode(pos_state, rc);
         let dist = self.reps[0] as usize;
         dict.repeat(dist, len as usize, out)?;
+        attr::bump(attr::SLOT_DICT_MATCH_BYTES, len as u64);
         self.global_pos += len as u64;
         Ok(())
     }
@@ -411,13 +436,18 @@ impl LengthCoder {
     #[inline(always)]
     fn decode(&mut self, pos_state: usize, rc: &mut RangeDecoder) -> u32 {
         if rc.decode_bit(&mut self.choice[0]) == 0 {
-            return rc.decode_bit_tree(&mut self.low[pos_state]) + MATCH_LEN_MIN as u32;
+            let len = rc.decode_bit_tree(&mut self.low[pos_state]) + MATCH_LEN_MIN as u32;
+            attr::bump(attr::SLOT_LEN_LOW, 4);
+            return len;
         }
         if rc.decode_bit(&mut self.choice[1]) == 0 {
-            return rc.decode_bit_tree(&mut self.mid[pos_state])
+            let len = rc.decode_bit_tree(&mut self.mid[pos_state])
                 + MATCH_LEN_MIN as u32
                 + LOW_SYMBOLS as u32;
+            attr::bump(attr::SLOT_LEN_MID, 5);
+            return len;
         }
+        attr::bump(attr::SLOT_LEN_HIGH, 10);
         rc.decode_bit_tree(&mut self.high)
             + MATCH_LEN_MIN as u32
             + LOW_SYMBOLS as u32

@@ -3,6 +3,7 @@
 //! The decode path is lazippy's own engine (`range_coder` + `dict` +
 //! `engine`); the `lzma-rust2` wrapper remains only for the encoder.
 
+pub mod attr;
 pub mod dict;
 pub mod engine;
 pub mod header;

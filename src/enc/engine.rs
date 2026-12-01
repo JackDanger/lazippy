@@ -14,7 +14,7 @@
 
 use crate::error::{LazippyError, LazippyResult};
 use crate::range_coder::decoder::PROB_INIT;
-use crate::range_coder::encoder::RangeEncoder;
+use crate::range_coder::encoder::{get_bit_price, RangeEncoder};
 
 pub(crate) const STATES: usize = 12;
 const LIT_STATES: u8 = 7;
@@ -29,10 +29,10 @@ const DIST_SLOTS: usize = 64;
 pub(crate) const DIST_MODEL_START: usize = 4;
 pub(crate) const DIST_MODEL_END: usize = 14;
 const ALIGN_BITS: usize = 4;
-const REPS: usize = 4;
+pub(crate) const REPS: usize = 4;
 
-const DIST_SPECIAL_INDEX: [usize; 10] = [0, 2, 4, 8, 12, 20, 28, 44, 60, 92];
-const DIST_SPECIAL_END: [usize; 10] = [2, 4, 8, 12, 20, 28, 44, 60, 92, 124];
+pub(crate) const DIST_SPECIAL_INDEX: [usize; 10] = [0, 2, 4, 8, 12, 20, 28, 44, 60, 92];
+pub(crate) const DIST_SPECIAL_END: [usize; 10] = [2, 4, 8, 12, 20, 28, 44, 60, 92, 124];
 
 fn fresh<const N: usize>() -> [u16; N] {
     [PROB_INIT; N]
@@ -61,6 +61,18 @@ impl LengthEncoder {
         }
     }
 
+    /// Immutably borrowed probability trees at one `pos_state`, for the
+    /// optimal-parse tier's static price tables (it never mutates through
+    /// this view; the encode calls below mutate through the owner).
+    pub(crate) fn trees(&self, pos_state: usize) -> LengthTrees<'_> {
+        LengthTrees {
+            choice: &self.choice,
+            low: &self.low[pos_state],
+            mid: &self.mid[pos_state],
+            high: &self.high,
+        }
+    }
+
     fn encode(&mut self, rc: &mut RangeEncoder, len: usize, pos_state: usize) {
         let len = len - MATCH_LEN_MIN;
         if len < LOW_SYMBOLS {
@@ -78,6 +90,15 @@ impl LengthEncoder {
             }
         }
     }
+}
+
+/// Snapshot-free borrow of a [`LengthEncoder`]'s probability trees at one
+/// `pos_state` — the read side the optimal-parse tier prices lengths through.
+pub(crate) struct LengthTrees<'a> {
+    pub(crate) choice: &'a [u16; 2],
+    pub(crate) low: &'a [u16; LOW_SYMBOLS],
+    pub(crate) mid: &'a [u16; MID_SYMBOLS],
+    pub(crate) high: &'a [u16; HIGH_SYMBOLS],
 }
 
 /// The LZMA encoder state: probability models, the LZMA state machine, and
@@ -162,6 +183,124 @@ impl Engine {
     #[inline(always)]
     pub(crate) fn pos_state(&self) -> usize {
         (self.encode_pos & self.pos_mask as u64) as usize
+    }
+
+    /// `pos_state` for an arbitrary stream position — the priced parser
+    /// prices forward positions it has not coded yet.
+    #[inline(always)]
+    pub(crate) fn pos_state_at(&self, pos: u64) -> usize {
+        (pos & self.pos_mask as u64) as usize
+    }
+
+    /// Price of keeping a symbol a literal at `state`/`pos_state`: the
+    /// `is_match[state][pos_state] = 0` branch.
+    pub(crate) fn get_literal_decision_price(&self, state: u8, pos_state: usize) -> u32 {
+        get_bit_price(self.is_match[state as usize][pos_state], 0)
+    }
+
+    // ── Read side for the optimal-parse tier ────────────────────────────────
+    //
+    // The priced parser (see [`crate::enc::priced`]) prices candidate symbols
+    // against the *live* probability model without mutating it. These views
+    // expose the tables it needs; every mutation stays in the encode calls
+    // above.
+
+    /// The current state-machine id (`0..12`), the row selector for every
+    /// `is_*` probability table.
+    pub(crate) fn state(&self) -> u8 {
+        self.state
+    }
+
+    /// Static (no-symbol) price of opening a match at `state`/`pos_state`:
+    /// the `is_match[state][pos_state] = 1` bit, in 1/16-bit units.
+    pub(crate) fn get_any_match_price(&self, state: u8, pos_state: usize) -> u32 {
+        get_bit_price(self.is_match[state as usize][pos_state], 1)
+    }
+
+    /// Price of a *normal* (new-distance) match on top of the `is_match`
+    /// bit: the `is_rep = 0` decision.
+    pub(crate) fn get_normal_match_price(&self, any_match_price: u32, state: u8) -> u32 {
+        any_match_price + get_bit_price(self.is_rep[state as usize], 0)
+    }
+
+    /// Price of the *rep-family* on top of the `is_match` bit: the
+    /// `is_rep = 1` decision.
+    pub(crate) fn get_any_rep_price(&self, any_match_price: u32, state: u8) -> u32 {
+        any_match_price + get_bit_price(self.is_rep[state as usize], 1)
+    }
+
+    /// Price of a short rep (one byte at `reps[0]`): `is_rep0 = 0` plus the
+    /// `is_rep0_long = 0` (len 1) decision.
+    pub(crate) fn get_short_rep_price(
+        &self,
+        any_rep_price: u32,
+        state: u8,
+        pos_state: usize,
+    ) -> u32 {
+        any_rep_price
+            + get_bit_price(self.is_rep0[state as usize], 0)
+            + get_bit_price(self.is_rep0_long[state as usize][pos_state], 0)
+    }
+
+    /// Price of opening a long rep match against distance slot `rep`:
+    /// the `is_rep0`/`is_rep1`/`is_rep2` decision chain.
+    pub(crate) fn get_long_rep_price(
+        &self,
+        any_rep_price: u32,
+        rep: usize,
+        state: u8,
+        pos_state: usize,
+    ) -> u32 {
+        let mut price = any_rep_price;
+        if rep == 0 {
+            price += get_bit_price(self.is_rep0[state as usize], 0)
+                + get_bit_price(self.is_rep0_long[state as usize][pos_state], 1);
+        } else {
+            price += get_bit_price(self.is_rep0[state as usize], 1);
+            if rep == 1 {
+                price += get_bit_price(self.is_rep1[state as usize], 0);
+            } else {
+                price += get_bit_price(self.is_rep1[state as usize], 1)
+                    + get_bit_price(self.is_rep2[state as usize], (rep - 2) as u32);
+            }
+        }
+        price
+    }
+
+    /// The literal sub-coder row (probabilities) for a literal at stream
+    /// position `pos` preceded by `prev_byte` — `0x300` probs for the 8-bit
+    /// literal tree (normal or matched; the modeling distinguishes at the
+    /// caller).
+    pub(crate) fn literal_probs_for(&self, prev_byte: u8, pos: u64) -> &[u16] {
+        let sub =
+            literal_sub_index(prev_byte, pos as usize, self.lp_mask as usize, self.lc_bits) * 0x300;
+        &self.literal_probs[sub..sub + 0x300]
+    }
+
+    /// The match-length coder's trees at `pos_state`.
+    pub(crate) fn match_len_trees(&self, pos_state: usize) -> LengthTrees<'_> {
+        self.len.trees(pos_state)
+    }
+
+    /// The rep-length coder's trees at `pos_state`.
+    pub(crate) fn rep_len_trees(&self, pos_state: usize) -> LengthTrees<'_> {
+        self.rep_len.trees(pos_state)
+    }
+
+    /// The dist-slot trees for a `dist_state` row (`dist_state ≤ 3`).
+    pub(crate) fn dist_slot_probs(&self, dist_state: usize) -> &[u16; DIST_SLOTS] {
+        &self.dist_slots[dist_state]
+    }
+
+    /// The reverse-coded low-distance footer trees (`dist` 4..128 suffixes,
+    /// concatenated).
+    pub(crate) fn dist_special_probs(&self) -> &[u16; 124] {
+        &self.dist_special
+    }
+
+    /// The align tree (the lowest 4 bits of far distances).
+    pub(crate) fn dist_align_probs(&self) -> &[u16; 1 << ALIGN_BITS] {
+        &self.dist_align
     }
 
     fn update_literal_state(&mut self) {
@@ -343,7 +482,7 @@ impl Engine {
 
 /// Match length to distance-state index: `len - MATCH_LEN_MIN` below
 /// `DIST_STATES`, capped there.
-fn dist_state_for(len: usize) -> usize {
+pub(crate) fn dist_state_for(len: usize) -> usize {
     if len < DIST_STATES + MATCH_LEN_MIN {
         len - MATCH_LEN_MIN
     } else {

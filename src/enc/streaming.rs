@@ -40,8 +40,9 @@
 //! by building a fresh encoder, and output-size bookkeeping stays with the
 //! caller (chunk headers carry it).
 
-use crate::enc::engine::{Engine, MATCH_LEN_MIN};
+use crate::enc::engine::{Engine, MATCH_LEN_MIN, REPS};
 use crate::enc::mf::MatchFinder;
+use crate::enc::priced::OptimalParser;
 use crate::error::{LazippyError, LazippyResult};
 use crate::range_coder::encoder::RangeEncoder;
 
@@ -62,6 +63,21 @@ pub struct SubStream {
     pub packed: Vec<u8>,
 }
 
+/// How the drive picks each symbol: the greedy leaderboard (default) or the
+/// opt-in priced parse (see [`StreamingLzmaEncoder::with_optimal_parse`]).
+enum ParseTier {
+    Greedy,
+    Priced(Box<OptimalParser>),
+}
+
+/// One decided symbol, ready for the engine's encode call.
+enum Decision {
+    Literal,
+    ShortRep,
+    LongRep { rep: usize, len: usize },
+    Match { d: u32, len: usize },
+}
+
 /// Incremental LZMA encoder keeping the match-finder, dictionary window,
 /// and probability state across pushes.
 ///
@@ -78,6 +94,8 @@ pub struct StreamingLzmaEncoder {
     mf: MatchFinder,
     engine: Engine,
     rc: RangeEncoder,
+    /// The parse tier in charge of decisions (greedy by default).
+    tier: ParseTier,
 
     /// Absolute stream position where the open (still-uncut) region began.
     /// The position itself lives in the engine (the context position, in
@@ -89,6 +107,8 @@ pub struct StreamingLzmaEncoder {
     lp: u32,
     pb: u32,
     dict_size: u32,
+    /// Remembered from the constructor for the tier knob.
+    nice_len: usize,
 
     /// Per-region ceilings (`with_region_budgets`): 0 = unlimited.
     unpacked_budget: usize,
@@ -124,15 +144,34 @@ impl StreamingLzmaEncoder {
             mf: MatchFinder::new(dict_size as usize, nice_len, depth),
             engine,
             rc: RangeEncoder::new(),
+            tier: ParseTier::Greedy,
             region_start: 0,
             lc,
             lp,
             pb,
             dict_size,
+            nice_len,
             unpacked_budget: 0,
             packed_budget: 0,
             trace: std::env::var_os("LAZIPPY_TRACE").is_some(),
         })
+    }
+
+    /// Opt the remaining pushes into the priced (optimal) parse tier: from
+    /// here on every drive step prices a bounded window of symbol recipes
+    /// (literal, short rep, long reps, fresh matches, and their literal
+    /// stitched recipes) against the live probability model and codes the
+    /// cheapest path — slower per byte, smaller on compressible input. The
+    /// greedy tier stays the constructor default; this knob is for A/B runs
+    /// and opt-in callers (`encode_lzma_raw_optimal`).
+    ///
+    /// `depth` is the tier's match-finder chain-walk depth per position
+    /// (0 = the tier default of 4× the nice-length walk). Call before the
+    /// first push; safe, but pointless, after — a pending priced chain (if
+    /// one existed) is discarded.
+    pub fn with_optimal_parse(mut self, depth: usize) -> Self {
+        self.tier = ParseTier::Priced(Box::new(OptimalParser::new(self.nice_len, depth)));
+        self
     }
 
     /// Absolute stream position of the next byte to code.
@@ -199,6 +238,11 @@ impl StreamingLzmaEncoder {
     /// window holds them too) and the context position/encode pos carry
     /// over unchanged.
     pub fn advance_uncompressed(&mut self) {
+        // A pending priced chain was decided against the model state that
+        // just reset — no such decisions can survive a passthrough flip.
+        if let ParseTier::Priced(parser) = &mut self.tier {
+            parser.reset();
+        }
         let pos = self.engine.encode_pos();
         self.engine = Engine::new(self.lc, self.lp, self.pb).expect("props validated at new");
         self.engine.set_window_pos(pos);
@@ -292,48 +336,87 @@ impl StreamingLzmaEncoder {
             }
 
             let pos = self.encode_pos();
-            let pos_state = self.engine.pos_state();
             self.mf.insert_up_to(pos);
 
-            // Fresh longest match from the hash chains…
-            let new_match = self.mf.find(pos);
+            // Decide this position's symbol through the tier in charge.
+            let decision = match &mut self.tier {
+                ParseTier::Greedy => {
+                    // Fresh longest match from the hash chains…
+                    let new_match = self.mf.find(pos);
 
-            // …versus the best match against the four recent distances.
-            let mut best_rep = usize::MAX;
-            let mut best_rep_len = 0usize;
-            for (i, &r) in self.engine.reps().iter().enumerate() {
-                let r = r as usize;
-                if r < pos {
-                    let len = self.mf.rep_len(pos, pos - r - 1);
-                    if len >= MATCH_LEN_MIN && len > best_rep_len {
-                        best_rep_len = len;
-                        best_rep = i;
+                    // …versus the best match against the four recent distances.
+                    let mut best_rep = usize::MAX;
+                    let mut best_rep_len = 0usize;
+                    for (i, &r) in self.engine.reps().iter().enumerate() {
+                        let r = r as usize;
+                        if r < pos {
+                            let len = self.mf.rep_len(pos, pos - r - 1);
+                            if len >= MATCH_LEN_MIN && len > best_rep_len {
+                                best_rep_len = len;
+                                best_rep = i;
+                            }
+                        }
                     }
-                }
-            }
 
-            if best_rep_len > 0 && best_rep_len >= new_match.map_or(0, |(l, _)| l) {
-                if self.trace {
-                    eprintln!("[enc] pos {pos} rep{best_rep} len {best_rep_len}");
-                }
-                self.engine
-                    .encode_rep_match(&mut self.rc, best_rep, best_rep_len, pos_state);
-            } else if let Some((len, d)) = new_match {
-                if self.trace {
-                    eprintln!("[enc] pos {pos} match d {d} len {len}");
-                }
-                self.engine.encode_match(&mut self.rc, d, len, pos_state);
-            } else {
-                let rep0 = self.engine.reps()[0] as usize;
-                if rep0 < pos && self.mf.byte_at(pos) == self.mf.byte_at(pos - rep0 - 1) {
-                    if self.trace {
-                        eprintln!("[enc] pos {pos} short rep");
+                    if best_rep_len > 0 && best_rep_len >= new_match.map_or(0, |(l, _)| l) {
+                        if self.trace {
+                            eprintln!("[enc] pos {pos} rep{best_rep} len {best_rep_len}");
+                        }
+                        Decision::LongRep {
+                            rep: best_rep,
+                            len: best_rep_len,
+                        }
+                    } else if let Some((len, d)) = new_match {
+                        if self.trace {
+                            eprintln!("[enc] pos {pos} match d {d} len {len}");
+                        }
+                        Decision::Match { d, len }
+                    } else {
+                        let rep0 = self.engine.reps()[0] as usize;
+                        if rep0 < pos && self.mf.byte_at(pos) == self.mf.byte_at(pos - rep0 - 1) {
+                            if self.trace {
+                                eprintln!("[enc] pos {pos} short rep");
+                            }
+                            Decision::ShortRep
+                        } else {
+                            if self.trace {
+                                eprintln!("[enc] pos {pos} literal {:x}", self.mf.byte_at(pos));
+                            }
+                            Decision::Literal
+                        }
                     }
-                    self.engine.encode_rep_match(&mut self.rc, 0, 1, pos_state);
-                } else {
+                }
+                ParseTier::Priced(parser) => {
+                    let (len, back) = parser.next_symbol(pos, &mut self.mf, &self.engine);
                     if self.trace {
-                        eprintln!("[enc] pos {pos} literal {:x}", self.mf.byte_at(pos));
+                        eprintln!("[enc] pos {pos} priced {len} back {back}");
                     }
+                    if back < 0 {
+                        Decision::Literal
+                    } else if back < REPS as i32 {
+                        if len == 1 {
+                            Decision::ShortRep
+                        } else {
+                            Decision::LongRep {
+                                rep: back as usize,
+                                len,
+                            }
+                        }
+                    } else {
+                        Decision::Match {
+                            d: (back - REPS as i32) as u32,
+                            len,
+                        }
+                    }
+                }
+            };
+
+            // The shared encode site. The literal's context bytes are pure
+            // window reads (the same values either tier settled on).
+            let pos_state = self.engine.pos_state();
+            match decision {
+                Decision::Literal => {
+                    let rep0 = self.engine.reps()[0] as usize;
                     let prev = self.mf.prev_byte(pos);
                     let mbyte = if rep0 < pos {
                         self.mf.byte_at(pos - rep0 - 1)
@@ -342,6 +425,16 @@ impl StreamingLzmaEncoder {
                     };
                     self.engine
                         .encode_literal(&mut self.rc, prev, self.mf.byte_at(pos), mbyte);
+                }
+                Decision::ShortRep => {
+                    self.engine.encode_rep_match(&mut self.rc, 0, 1, pos_state);
+                }
+                Decision::LongRep { rep, len } => {
+                    self.engine
+                        .encode_rep_match(&mut self.rc, rep, len, pos_state);
+                }
+                Decision::Match { d, len } => {
+                    self.engine.encode_match(&mut self.rc, d, len, pos_state);
                 }
             }
         }
