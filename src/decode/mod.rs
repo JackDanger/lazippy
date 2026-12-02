@@ -8,6 +8,7 @@ pub mod dict;
 pub mod engine;
 pub mod header;
 pub mod lzma2;
+pub mod spec_attr;
 
 use engine::Engine;
 
