@@ -199,13 +199,27 @@ impl Engine {
                 ));
             }
             let pos_state = (self.global_pos & self.pos_mask as u64) as usize;
-            let bit = rc.decode_bit(&mut self.is_match[self.state as usize][pos_state]);
+            let is_match_slot = &mut self.is_match[self.state as usize][pos_state];
+            // Spec-redesign opening condition 3 instrument (no-op without
+            // `spec-attr`): the 1-bit decision walk's frozen slot + rc
+            // state snapshot, folded by the matching `bit_end` below.
+            spec_attr::bit_begin(
+                spec_attr::C3_IS_MATCH,
+                *is_match_slot,
+                rc.code(),
+                rc.range(),
+            );
+            let bit = rc.decode_bit(is_match_slot);
             attr::bump(attr::SLOT_IS_MATCH, 1);
+            spec_attr::bit_end(bit);
             if bit == 0 {
                 self.decode_literal(rc, dict, out);
             } else {
-                let rep_bit = rc.decode_bit(&mut self.is_rep[self.state as usize]);
+                let rep_slot = &mut self.is_rep[self.state as usize];
+                spec_attr::bit_begin(spec_attr::C3_REP_DECISION, *rep_slot, rc.code(), rc.range());
+                let rep_bit = rc.decode_bit(rep_slot);
                 attr::bump(attr::SLOT_REP_DECISION, 1);
+                spec_attr::bit_end(rep_bit);
                 if rep_bit == 0 {
                     self.decode_match(rc, dict, out, pos_state)?;
                 } else {
@@ -236,13 +250,27 @@ impl Engine {
                 )));
             }
             let pos_state = (self.global_pos & self.pos_mask as u64) as usize;
-            let bit = rc.decode_bit(&mut self.is_match[self.state as usize][pos_state]);
+            let is_match_slot = &mut self.is_match[self.state as usize][pos_state];
+            // The condition-3 instrument rides this loop's decision walks
+            // exactly as in `decode_exact` above (no-op without
+            // `spec-attr`).
+            spec_attr::bit_begin(
+                spec_attr::C3_IS_MATCH,
+                *is_match_slot,
+                rc.code(),
+                rc.range(),
+            );
+            let bit = rc.decode_bit(is_match_slot);
             attr::bump(attr::SLOT_IS_MATCH, 1);
+            spec_attr::bit_end(bit);
             if bit == 0 {
                 self.decode_literal(rc, dict, out);
             } else {
-                let rep_bit = rc.decode_bit(&mut self.is_rep[self.state as usize]);
+                let rep_slot = &mut self.is_rep[self.state as usize];
+                spec_attr::bit_begin(spec_attr::C3_REP_DECISION, *rep_slot, rc.code(), rc.range());
+                let rep_bit = rc.decode_bit(rep_slot);
                 attr::bump(attr::SLOT_REP_DECISION, 1);
+                spec_attr::bit_end(rep_bit);
                 if rep_bit == 0 {
                     self.decode_match(rc, dict, out, pos_state)?;
                 } else {
@@ -337,7 +365,15 @@ impl Engine {
         let len = self.len.decode(pos_state, rc);
 
         let dist_state = dist_state_for(len);
+        spec_attr::tree_begin(
+            spec_attr::C3_DIST_SLOT,
+            &self.dist_slots[dist_state],
+            false,
+            rc.code(),
+            rc.range(),
+        );
         let slot = rc.decode_bit_tree(&mut self.dist_slots[dist_state]);
+        spec_attr::tree_end(slot);
         attr::bump(attr::SLOT_DIST_SLOT, 6);
 
         let mut dist: u32;
@@ -350,11 +386,29 @@ impl Engine {
             if (slot as usize) < DIST_MODEL_END {
                 let lo = DIST_SPECIAL_INDEX[column];
                 let hi = DIST_SPECIAL_END[column];
-                dist += rc.decode_reverse_bit_tree(&mut self.dist_special[lo..hi]);
+                spec_attr::tree_begin(
+                    spec_attr::C3_DIST_SPECIAL,
+                    &self.dist_special[lo..hi],
+                    true,
+                    rc.code(),
+                    rc.range(),
+                );
+                let footer = rc.decode_reverse_bit_tree(&mut self.dist_special[lo..hi]);
+                spec_attr::tree_end(footer);
+                dist += footer;
                 attr::bump(attr::SLOT_DIST_SPECIAL, (hi - lo) as u64);
             } else {
                 dist += (rc.decode_direct_bits(limit - ALIGN_BITS as u32)) << ALIGN_BITS;
-                dist += rc.decode_reverse_bit_tree(&mut self.dist_align);
+                spec_attr::tree_begin(
+                    spec_attr::C3_DIST_ALIGN,
+                    &self.dist_align,
+                    true,
+                    rc.code(),
+                    rc.range(),
+                );
+                let align = rc.decode_reverse_bit_tree(&mut self.dist_align);
+                spec_attr::tree_end(align);
+                dist += align;
                 attr::bump(attr::SLOT_DIST_DIRECT, (limit - ALIGN_BITS as u32) as u64);
                 attr::bump(attr::SLOT_DIST_ALIGN, 4);
             }
@@ -390,9 +444,29 @@ impl Engine {
         pos_state: usize,
     ) -> LazippyResult<()> {
         attr::bump(attr::SLOT_SYM_REP_MATCH, 1);
-        if rc.decode_bit(&mut self.is_rep0[self.state as usize]) == 0 {
+        // The rep-decision chain: each decision bit is its own 1-bit walk
+        // for the condition-3 instrument (the chain's branches select the
+        // next tree, which the instrument measures walk-by-walk).
+        let s = self.state as usize;
+        spec_attr::bit_begin(
+            spec_attr::C3_REP_DECISION,
+            self.is_rep0[s],
+            rc.code(),
+            rc.range(),
+        );
+        let rep0_bit = rc.decode_bit(&mut self.is_rep0[s]);
+        spec_attr::bit_end(rep0_bit);
+        if rep0_bit == 0 {
             attr::bump(attr::SLOT_REP_DECISION, 1);
-            if rc.decode_bit(&mut self.is_rep0_long[self.state as usize][pos_state]) == 0 {
+            spec_attr::bit_begin(
+                spec_attr::C3_REP_DECISION,
+                self.is_rep0_long[s][pos_state],
+                rc.code(),
+                rc.range(),
+            );
+            let long_bit = rc.decode_bit(&mut self.is_rep0_long[s][pos_state]);
+            spec_attr::bit_end(long_bit);
+            if long_bit == 0 {
                 attr::bump(attr::SLOT_REP_DECISION, 1);
                 attr::bump(attr::SLOT_SYM_SHORT_REP, 1);
                 self.update_short_rep_state();
@@ -404,14 +478,29 @@ impl Engine {
             attr::bump(attr::SLOT_REP_DECISION, 1);
         } else {
             attr::bump(attr::SLOT_REP_DECISION, 1);
-            let s = self.state as usize;
             let tmp: u32;
-            if rc.decode_bit(&mut self.is_rep1[s]) == 0 {
+            spec_attr::bit_begin(
+                spec_attr::C3_REP_DECISION,
+                self.is_rep1[s],
+                rc.code(),
+                rc.range(),
+            );
+            let rep1_bit = rc.decode_bit(&mut self.is_rep1[s]);
+            spec_attr::bit_end(rep1_bit);
+            if rep1_bit == 0 {
                 attr::bump(attr::SLOT_REP_DECISION, 1);
                 tmp = self.reps[1];
             } else {
                 attr::bump(attr::SLOT_REP_DECISION, 1);
-                if rc.decode_bit(&mut self.is_rep2[s]) == 0 {
+                spec_attr::bit_begin(
+                    spec_attr::C3_REP_DECISION,
+                    self.is_rep2[s],
+                    rc.code(),
+                    rc.range(),
+                );
+                let rep2_bit = rc.decode_bit(&mut self.is_rep2[s]);
+                spec_attr::bit_end(rep2_bit);
+                if rep2_bit == 0 {
                     attr::bump(attr::SLOT_REP_DECISION, 1);
                     tmp = self.reps[2];
                 } else {
@@ -465,23 +554,60 @@ impl LengthCoder {
     /// range-coder state stays in registers across the tree walks.
     #[inline(always)]
     fn decode(&mut self, pos_state: usize, rc: &mut RangeDecoder) -> u32 {
-        if rc.decode_bit(&mut self.choice[0]) == 0 {
-            let len = rc.decode_bit_tree(&mut self.low[pos_state]) + MATCH_LEN_MIN as u32;
+        spec_attr::bit_begin(
+            spec_attr::C3_LEN_CHOICE0,
+            self.choice[0],
+            rc.code(),
+            rc.range(),
+        );
+        let choice0_bit = rc.decode_bit(&mut self.choice[0]);
+        spec_attr::bit_end(choice0_bit);
+        if choice0_bit == 0 {
+            spec_attr::tree_begin(
+                spec_attr::C3_LEN_LOW,
+                &self.low[pos_state],
+                false,
+                rc.code(),
+                rc.range(),
+            );
+            let len = rc.decode_bit_tree(&mut self.low[pos_state]);
+            spec_attr::tree_end(len);
             attr::bump(attr::SLOT_LEN_LOW, 4);
-            return len;
+            return len + MATCH_LEN_MIN as u32;
         }
-        if rc.decode_bit(&mut self.choice[1]) == 0 {
-            let len = rc.decode_bit_tree(&mut self.mid[pos_state])
-                + MATCH_LEN_MIN as u32
-                + LOW_SYMBOLS as u32;
+        spec_attr::bit_begin(
+            spec_attr::C3_LEN_CHOICE1,
+            self.choice[1],
+            rc.code(),
+            rc.range(),
+        );
+        let choice1_bit = rc.decode_bit(&mut self.choice[1]);
+        spec_attr::bit_end(choice1_bit);
+        if choice1_bit == 0 {
+            spec_attr::tree_begin(
+                spec_attr::C3_LEN_MID,
+                &self.mid[pos_state],
+                false,
+                rc.code(),
+                rc.range(),
+            );
+            let len = rc.decode_bit_tree(&mut self.mid[pos_state]);
+            spec_attr::tree_end(len);
             attr::bump(attr::SLOT_LEN_MID, 5);
-            return len;
+            len + MATCH_LEN_MIN as u32 + LOW_SYMBOLS as u32
+        } else {
+            spec_attr::tree_begin(
+                spec_attr::C3_LEN_HIGH,
+                &self.high,
+                false,
+                rc.code(),
+                rc.range(),
+            );
+            let len = rc.decode_bit_tree(&mut self.high);
+            spec_attr::tree_end(len);
+            attr::bump(attr::SLOT_LEN_HIGH, 10);
+            len + MATCH_LEN_MIN as u32 + LOW_SYMBOLS as u32 + MID_SYMBOLS as u32
         }
-        attr::bump(attr::SLOT_LEN_HIGH, 10);
-        rc.decode_bit_tree(&mut self.high)
-            + MATCH_LEN_MIN as u32
-            + LOW_SYMBOLS as u32
-            + MID_SYMBOLS as u32
     }
 }
 
