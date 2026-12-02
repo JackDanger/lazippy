@@ -11,6 +11,17 @@
 //!   cargo run --release --example spec_depth --features decode-attr,spec-attr \
 //!       -- /path/member1 [/path/member2 ...]
 //!
+//! Reopening-condition-1 hypothesis measurement (ledger #10's class —
+//! position-majored freeze rows keyed by a prev-byte run pattern, measured
+//! with the receipted row-reading replay-identical verify and the model-(b)
+//! commit-depth definition): add `--h81`. With files, each census member
+//! gets H-A/H-B rows under its existing model-(a)/(b) rows; with no files,
+//! the battery body plus the benches' 2 MiB `fixtures::mixed` shape run as
+//! the paired reference.
+//!
+//!   cargo run --release --example spec_depth --features decode-attr,spec-attr \
+//!       -- --h81 /path/member1 [...]
+//!
 //! Gate: on the bench sample this prints the same decode-attr class
 //! counters that `examples/decode_attr.rs` prints (same body, same encode);
 //! the two outputs must diff clean, and the instrument's own walk counts
@@ -29,6 +40,115 @@ use std::time::Instant;
 use lazippy::decode::attr;
 use lazippy::decode::spec_attr;
 use lazippy::decode::spec_attr::SpecSnapshot;
+
+/// Verbatim port of `src/tests/fixtures.rs::mixed` — the engineered
+/// compressible-runs-plus-random shape the benches' `mixed` rows use.
+/// `tests` is `#[cfg(test)]`-gated, so the example carries this copy to
+/// measure the census gates' paired reference without new production
+/// surface.
+fn mixed_2mib() -> Vec<u8> {
+    let n = 2 << 20;
+    let mut out = Vec::with_capacity(n);
+    let mut rand_state: u64 = 0xDEAD_BEEF_CAFE_BABE;
+    let mut i = 0usize;
+    while out.len() < n {
+        // 64-byte compressible run
+        let run_len = (64).min(n - out.len());
+        out.extend(std::iter::repeat_n(
+            b'A'.wrapping_add((i & 0x1F) as u8),
+            run_len,
+        ));
+        i += 1;
+        if out.len() >= n {
+            break;
+        }
+        // 32-byte random chunk
+        let rand_len = (32).min(n - out.len());
+        for _ in 0..rand_len {
+            rand_state = rand_state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            out.push((rand_state >> 33) as u8);
+        }
+    }
+    out.truncate(n);
+    out
+}
+
+#[derive(Default)]
+struct Totals {
+    members: u64,
+    walk_members: u64,
+    normal_literals: u64,
+    matched_literals: u64,
+    k_static: [u64; 9],
+    k_ml: [u64; 9],
+    k_ha: [u64; 9],
+    k_hb: [u64; 9],
+    h81_a_match: [u64; 8],
+    h81_b_match: [u64; 8],
+    h81_class: [u64; 5],
+    ml_match: [u64; 8],
+    true_zero: [u64; 8],
+    mid_steps: u64,
+    mid_mismatch: u64,
+    margin_steps: u64,
+    margin_skipped: u64,
+}
+
+impl Totals {
+    fn add(&mut self, s: &SpecSnapshot, h: &spec_attr::H81Snapshot) {
+        self.walk_members += 1;
+        self.normal_literals += s.normal_literals;
+        self.matched_literals += s.matched_literals;
+        for k in 0..9 {
+            self.k_static[k] += s.k_static[k];
+            self.k_ml[k] += s.k_ml[k];
+            self.k_ha[k] += h.k_a[k];
+            self.k_hb[k] += h.k_b[k];
+        }
+        for j in 0..8 {
+            self.ml_match[j] += s.ml_match[j];
+            self.true_zero[j] += s.true_zero[j];
+            self.h81_a_match[j] += h.a_match[j];
+            self.h81_b_match[j] += h.b_match[j];
+        }
+        for c in 0..5 {
+            self.h81_class[c] += h.class_of[c];
+        }
+        self.mid_steps += s.mid_steps;
+        self.mid_mismatch += s.mid_mismatch;
+        self.margin_steps += s.margin_steps;
+        self.margin_skipped += s.margin_skipped;
+    }
+
+    /// Fold one member's already-aggregated row (its `members` is 1).
+    fn merge(&mut self, t: &Totals) {
+        self.members += t.members;
+        self.walk_members += t.walk_members;
+        self.normal_literals += t.normal_literals;
+        self.matched_literals += t.matched_literals;
+        for k in 0..9 {
+            self.k_static[k] += t.k_static[k];
+            self.k_ml[k] += t.k_ml[k];
+            self.k_ha[k] += t.k_ha[k];
+            self.k_hb[k] += t.k_hb[k];
+        }
+        for j in 0..8 {
+            self.ml_match[j] += t.ml_match[j];
+            self.true_zero[j] += t.true_zero[j];
+            self.h81_a_match[j] += t.h81_a_match[j];
+            self.h81_b_match[j] += t.h81_b_match[j];
+        }
+        for c in 0..5 {
+            self.h81_class[c] += t.h81_class[c];
+        }
+        self.mid_steps += t.mid_steps;
+        self.mid_mismatch += t.mid_mismatch;
+        self.margin_steps += t.margin_steps;
+        self.margin_skipped += t.margin_skipped;
+    }
+}
 
 fn compress_sample() -> (Vec<u8>, Vec<u8>, u64, Vec<u8>) {
     let mut state: u64 = 0x1234_5678_9ABC_DEF0;
@@ -55,62 +175,6 @@ fn compress_sample() -> (Vec<u8>, Vec<u8>, u64, Vec<u8>) {
     )
 }
 
-#[derive(Default)]
-struct Totals {
-    members: u64,
-    walk_members: u64,
-    normal_literals: u64,
-    matched_literals: u64,
-    k_static: [u64; 9],
-    k_ml: [u64; 9],
-    ml_match: [u64; 8],
-    true_zero: [u64; 8],
-    mid_steps: u64,
-    mid_mismatch: u64,
-    margin_steps: u64,
-    margin_skipped: u64,
-}
-
-impl Totals {
-    fn add(&mut self, s: &SpecSnapshot) {
-        self.walk_members += 1;
-        self.normal_literals += s.normal_literals;
-        self.matched_literals += s.matched_literals;
-        for k in 0..9 {
-            self.k_static[k] += s.k_static[k];
-            self.k_ml[k] += s.k_ml[k];
-        }
-        for j in 0..8 {
-            self.ml_match[j] += s.ml_match[j];
-            self.true_zero[j] += s.true_zero[j];
-        }
-        self.mid_steps += s.mid_steps;
-        self.mid_mismatch += s.mid_mismatch;
-        self.margin_steps += s.margin_steps;
-        self.margin_skipped += s.margin_skipped;
-    }
-
-    /// Fold one member's already-aggregated row (its `members` is 1).
-    fn merge(&mut self, t: &Totals) {
-        self.members += t.members;
-        self.walk_members += t.walk_members;
-        self.normal_literals += t.normal_literals;
-        self.matched_literals += t.matched_literals;
-        for k in 0..9 {
-            self.k_static[k] += t.k_static[k];
-            self.k_ml[k] += t.k_ml[k];
-        }
-        for j in 0..8 {
-            self.ml_match[j] += t.ml_match[j];
-            self.true_zero[j] += t.true_zero[j];
-        }
-        self.mid_steps += t.mid_steps;
-        self.mid_mismatch += t.mid_mismatch;
-        self.margin_steps += t.margin_steps;
-        self.margin_skipped += t.margin_skipped;
-    }
-}
-
 fn pct(n: u64, d: u64) -> f64 {
     if d == 0 {
         0.0
@@ -135,7 +199,7 @@ fn histogram_line(name: &str, hist: &[u64; 9]) -> String {
     format!("  {name}: {}", row.join(" "))
 }
 
-fn run_body(name: &str, sample: &[u8]) -> Totals {
+fn run_body(name: &str, sample: &[u8], h81: bool) -> Totals {
     let t0 = Instant::now();
     let props = lazippy::decode::header::Properties {
         lc: 3,
@@ -144,6 +208,11 @@ fn run_body(name: &str, sample: &[u8]) -> Totals {
         dict_size: 1 << 23,
         uncompressed_size: Some(sample.len() as u64),
     };
+    if h81 {
+        // Fresh hypothetical rows per measured body (the read-and-reset
+        // pattern: `--h81` measures one decode per reset/snapshot pair).
+        spec_attr::h81_reset();
+    }
     let packed = lazippy::encode::encode(sample, props).expect("encode");
     let unpacked = sample.len() as u64;
 
@@ -306,12 +375,109 @@ fn run_body(name: &str, sample: &[u8]) -> Totals {
         t0.elapsed().as_millis()
     );
 
-    let t = Totals {
+    let mut t = Totals {
         members: 1,
         ..Totals::default()
     };
-    let mut t = t;
-    t.add(&spec);
+    if h81 {
+        // Reopening-condition-1 measurement: the two position-majored
+        // arrangements' commit-depth distributions over the same walks the
+        // model (a)/(b) rows above were read from.
+        let h81snap = spec_attr::h81_take_snapshot();
+        println!(
+            "  hypothesis H-A (position-major freeze row, keys pos x prev-byte run class): E[K] = {:.3}",
+            e_k(&h81snap.k_a, total)
+        );
+        println!("{}", histogram_line("K histogram 0..=8", &h81snap.k_a));
+        let age4: u64 = h81snap.k_a[4..].iter().sum();
+        println!(
+            "    P(K>=4) = {:.1}%  P(K=8) = {:.1}%  committed bits {} / {} walks",
+            pct(age4, total),
+            pct(h81snap.k_a[8], total),
+            h81snap
+                .k_a
+                .iter()
+                .enumerate()
+                .map(|(k, n)| (k as u64) * n)
+                .sum::<u64>(),
+            total
+        );
+        println!(
+            "  hypothesis H-B (position-major freeze row, keys pos x sub-row x prev-byte run class; the condition-1 exact spec): E[K] = {:.3}",
+            e_k(&h81snap.k_b, total)
+        );
+        println!("{}", histogram_line("K histogram 0..=8", &h81snap.k_b));
+        let bge4h: u64 = h81snap.k_b[4..].iter().sum();
+        println!(
+            "    P(K>=4) = {:.1}%  P(K=8) = {:.1}%  committed bits {} / {} walks",
+            pct(bge4h, total),
+            pct(h81snap.k_b[8], total),
+            h81snap
+                .k_b
+                .iter()
+                .enumerate()
+                .map(|(k, n)| (k as u64) * n)
+                .sum::<u64>(),
+            total
+        );
+        println!(
+            "  H81 ML curve H-A: {} | H-B: {}",
+            h81snap
+                .a_match
+                .iter()
+                .map(|n| pct(*n, total).to_string())
+                .collect::<Vec<_>>()
+                .join(" "),
+            h81snap
+                .b_match
+                .iter()
+                .map(|n| pct(*n, total).to_string())
+                .collect::<Vec<_>>()
+                .join(" ")
+        );
+        println!(
+            "  prev-byte run-class occupancy (r=1,2,3,4,>=5): {}",
+            h81snap
+                .class_of
+                .iter()
+                .map(|n| pct(*n, total).to_string())
+                .collect::<Vec<_>>()
+                .join(" ")
+        );
+        println!(
+            "TSV\th81\t{name}\twalks={total}\tEKA={:.4}\tEKB={:.4}\tkha={}\tkhb={}\tam={}\tbm={}\tclass={}",
+            e_k(&h81snap.k_a, total),
+            e_k(&h81snap.k_b, total),
+            h81snap.k_a
+                .iter()
+                .map(|n| n.to_string())
+                .collect::<Vec<_>>()
+                .join(","),
+            h81snap.k_b
+                .iter()
+                .map(|n| n.to_string())
+                .collect::<Vec<_>>()
+                .join(","),
+            h81snap.a_match
+                .iter()
+                .map(|n| n.to_string())
+                .collect::<Vec<_>>()
+                .join(","),
+            h81snap.b_match
+                .iter()
+                .map(|n| n.to_string())
+                .collect::<Vec<_>>()
+                .join(","),
+            h81snap.class_of
+                .iter()
+                .map(|n| n.to_string())
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        t.add(&spec, &h81snap);
+    } else {
+        t.add(&spec, &spec_attr::H81Snapshot::default());
+    }
     t
 }
 
@@ -334,19 +500,27 @@ fn main() {
 #[cfg(all(feature = "decode-attr", feature = "spec-attr"))]
 fn instrument_main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    let h81 = args.iter().any(|a| a == "--h81");
+    let paths: Vec<&String> = args.iter().filter(|a| a.as_str() != "--h81").collect();
 
     let mut totals = Totals::default();
-    if args.is_empty() {
+    if paths.is_empty() {
         let (_, _, _, sample) = compress_sample();
-        totals = run_body("bench_sample", &sample);
+        totals.merge(&run_body("bench_sample", &sample, h81));
+        if h81 {
+            // The benches' engineered 2 MiB shape as the second paired
+            // reference (`fixtures::mixed`, dict 8 MiB — the ratio gates'
+            // body; parsed and adapted in-process like every member above).
+            totals.merge(&run_body("bench_mixed_2mib", &mixed_2mib(), true));
+        }
     } else {
-        for path in &args {
+        for path in &paths {
             let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("read {path}: {e}"));
             let name = std::path::Path::new(path)
                 .file_name()
                 .and_then(|s| s.to_str())
                 .unwrap_or(path);
-            let member = run_body(name, &bytes);
+            let member = run_body(name, &bytes, h81);
             totals.merge(&member);
         }
     }
@@ -376,6 +550,64 @@ fn instrument_main() {
             .collect::<Vec<_>>()
             .join(" ")
     );
+    if h81 {
+        // Walk-pooled (== literal-mass-weighted: mass = walks x 8) H81
+        // aggregates over the same members the model rows above pooled.
+        println!(
+            "  hypothesis E[K] (pooled walks): H-A = {:.3}  P(K>=4) = {:.1}%  |  H-B = {:.3}  P(K>=4) = {:.1}%  (model (b) = {:.3} row-ML baseline)",
+            e_k(&totals.k_ha, total),
+            pct(totals.k_ha[4..].iter().sum::<u64>(), total),
+            e_k(&totals.k_hb, total),
+            pct(totals.k_hb[4..].iter().sum::<u64>(), total),
+            e_k(&totals.k_ml, total)
+        );
+        println!(
+            "  H81 aggregate ML curve H-A: {}",
+            totals
+                .h81_a_match
+                .iter()
+                .map(|n| pct(*n, total).to_string())
+                .collect::<Vec<_>>()
+                .join(" ")
+        );
+        println!(
+            "  H81 aggregate ML curve H-B: {}",
+            totals
+                .h81_b_match
+                .iter()
+                .map(|n| pct(*n, total).to_string())
+                .collect::<Vec<_>>()
+                .join(" ")
+        );
+        println!(
+            "  pooled prev-byte run-class occupancy (r=1,2,3,4,>=5): {}",
+            totals
+                .h81_class
+                .iter()
+                .map(|n| pct(*n, total).to_string())
+                .collect::<Vec<_>>()
+                .join(" ")
+        );
+        println!(
+            "TSV\th81_pooled\tpooled\tmembers={}\twalks={total}\tEKA={:.4}\tEKB={:.4}\tEKb_baseline={:.4}\tkha={}\tkhb={}",
+            totals.members,
+            e_k(&totals.k_ha, total),
+            e_k(&totals.k_hb, total),
+            e_k(&totals.k_ml, total),
+            totals
+                .k_ha
+                .iter()
+                .map(|n| n.to_string())
+                .collect::<Vec<_>>()
+                .join(","),
+            totals
+                .k_hb
+                .iter()
+                .map(|n| n.to_string())
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+    }
 }
 
 /// Dump the bench body's props + packed stream (mirrors `decode_attr`) for
