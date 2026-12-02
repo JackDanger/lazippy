@@ -107,9 +107,17 @@ fn decode_unsized(
     let mut rc = RangeDecoder::new(input)?;
     let mut dict = Dict::new(dict_size.max(4096) as usize);
     let mut out = Vec::new();
-    engine.decode_to_marker(&mut rc, &mut dict, &mut out)?;
+    engine.decode_to_marker(&mut rc, &mut dict, &mut out, UNSIZED_OUTPUT_CAP)?;
     Ok(out)
 }
+
+/// Output cap for the unsized (marker-terminated) walk: .lzma streams with a
+/// declared size of `u64::MAX` stop only at the stream's own end-marker
+/// symbol, so a crafted marker-less body could otherwise grow the output
+/// unbounded — a 20-byte input OOM'd the fuzz harness (see 7zippy
+/// fuzz/crashes/fuzz_lzma_stream_*). 1 GiB caps the honest streaming
+/// surface; larger honest outputs go through the sized path.
+pub const UNSIZED_OUTPUT_CAP: usize = 1 << 30;
 
 fn validate_dict_size(dict_size: u32) -> LazippyResult<()> {
     if dict_size < 4096 {
@@ -129,5 +137,27 @@ mod tests {
         // Empty input has no valid header.
         let result = decode(&[]);
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn unsized_markerless_walk_hits_the_cap() {
+        // The fuzz-OOM shape (7zippy fuzz/crashes/fuzz_lzma_stream_*): a
+        // marker-less unsized walk must stop at the caller's cap with a
+        // clean error, not grow the output unbounded. Drive the engine
+        // directly with a tiny cap — an all-zeros rc input decodes literal
+        // storms forever without ever reaching an end marker.
+        let mut engine = Engine::new(0, 0, 0).unwrap();
+        let body = vec![0x00u8; 27]; // first byte 0x00 + 4-byte code 0, then only literal bits that never end the stream
+        let mut rc = RangeDecoder::new(&body).unwrap();
+        let mut dict = Dict::new(4096);
+        let mut out = Vec::new();
+        let err = engine
+            .decode_to_marker(&mut rc, &mut dict, &mut out, 8)
+            .expect_err("a marker-less walk must hit the cap");
+        assert!(out.len() <= 8);
+        assert!(
+            err.to_string().contains("output cap"),
+            "the error must be the cap error, got: {err}"
+        );
     }
 }

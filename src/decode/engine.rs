@@ -216,14 +216,24 @@ impl Engine {
     }
 
     /// Decode with a trailing end-of-stream marker (unknown-size streams,
-    /// e.g. a classic `.lzma` file with `uncompressed_size = -1`).
+    /// e.g. a classic `.lzma` file with `uncompressed_size = -1`). The walk
+    /// stops at the end-marker symbol, at the caller's output cap, or as an
+    /// error — never unbounded (`markerless` bodies would otherwise grow
+    /// forever; the fuzz harness OOM'd on a 20-byte crafted input).
     pub(crate) fn decode_to_marker(
         &mut self,
         rc: &mut RangeDecoder,
         dict: &mut Dict,
         out: &mut Vec<u8>,
+        out_cap: usize,
     ) -> LazippyResult<()> {
         while !self.end_marker {
+            if out.len() >= out_cap {
+                return Err(LazippyError::range_coder(format!(
+                    "unsized stream exceeded the {} MiB output cap before its end marker",
+                    out_cap >> 20,
+                )));
+            }
             let pos_state = (self.global_pos & self.pos_mask as u64) as usize;
             let bit = rc.decode_bit(&mut self.is_match[self.state as usize][pos_state]);
             attr::bump(attr::SLOT_IS_MATCH, 1);

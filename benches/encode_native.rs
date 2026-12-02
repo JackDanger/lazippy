@@ -104,6 +104,13 @@ fn bench_encode_native(c: &mut Criterion) {
 // production shape, wrapper control, greedy reference) ported verbatim —
 // its rows are the pinned references the sweep pairs against, in this
 // same build/window.
+
+/// The 5 MiB census-shape wall rows: the priced tier (one-shot and the
+/// production persistent shape) against the wrapper route at matched
+/// settings — the encode-wall A/B the census ratio row rides on. The
+/// sample is the `fixtures::mixed` shape (64-byte compressible runs +
+/// 32-byte seeded random chunks), the same generator the xzippy census
+/// gates use.
 fn census_mixed(n: usize) -> Vec<u8> {
     let mut out = Vec::with_capacity(n);
     let mut rand_state: u64 = 0xDEAD_BEEF_CAFE_BABE;
@@ -672,3 +679,9 @@ fn main() {
     bench_depth_sweep(&mut c);
     c.final_summary();
 }
+
+// `main` above is hand-installed (not `criterion_main!`): the same bench
+// binary doubles as the `LAZIPPY_BYTES_ONLY` gauge runner; it configures
+// Criterion from args, calls `final_summary()`, and does NOT need a second
+// criterion_group! registration (c.f. criterion_group! with an empty list
+// would not register the groups the main() loop drives manually).
