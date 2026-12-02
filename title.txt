@@ -1,1 +1,1 @@
-study(decode): closing receipt for decode-redesign reopening condition 2 — matched-literal lane measured, NO-GO (row-ML E[K] = 1.88 pooled; both-lanes best-case +3.4% wall vs the ≥ +5% bar)
+study(decode): closing receipt for decode-redesign reopening condition 3 — match-path tree classes measured, NO-GO (speculable-tree row-ML E[K] = 2.03 @ 17.2% of rc, best-case +1.7% wall vs the ≥ +5% bar; the family's window is now 100% measured)

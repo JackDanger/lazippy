@@ -1,117 +1,150 @@
-# Condition-2 measured (`study/cond2-matched-lane`, ledger #12)
+# Condition-3 measured (`study/cond3-match-trees`, ledger #13)
 
-Measurement receipt for receipt #10's reopening condition 2 — the
-**matched-literal lane**: is the dilution the census arithmetic carried
-(9.0% of rc bits outside the normal-lane window; 56–92% of walks on text
-members) liftable by the lane's own speculative-family depth? Measurement
-only: **no implementation landed**, and the default decode path is
-untouched (byte-diff proof below); the instrument mode is opt-in
-(`spec_depth --c2`). Full receipt: `study/decode-redesign-condition2.md`.
+Measurement receipt for receipt #10's reopening condition 3 — the
+**match-path tree classes** (`is_match`, the rep-decision chain, the
+length alphabets, the distance trees; the last unmeasured class of the
+family's window). Measurement only: **no implementation landed**, and the
+default decode path is untouched (byte-diff proof below); the instrument
+mode is opt-in (`spec_depth --c3`). Full receipt:
+`study/decode-redesign-condition3.md`.
 
-**Decision: NO-GO — condition 2 closes on the wall arithmetic; only
-reopening condition 3 remains for the decode-redesign family.**
+**Decision: NO-GO — condition 3 closes on the tree-class prong; the
+decode-redesign family is now 100% measured over its window.**
 
 ## What was measured (census mix, 24 members, one run each)
 
-| route | pooled E[K] | best-case wall (P=8) | central | pessimistic |
-|---|---|---|---|---|
-| matched-lane row-ML, @ 9.02% of rc bits | **1.877** | +0.4% | −1.0% | −1.6% |
-| normal-lane row-ML (same decode, receipt #10/11) @ 47.7% | 2.127 | +3.0% | −4.5% | −7.7% |
-| both literal lanes pooled @ 56.7% of rc bits | **2.087** | +3.4% | −5.6% | −9.3% |
+The window unit is one production tree walk (`is_match[state][pos_state]`
+– 1 bit; `is_rep`/`is_rep0`/`is_rep0_long`/`is_rep1`/`is_rep2` – 1-bit
+decisions; length choice bits + low/mid (3-bit)/high (8-bit) alphabets;
+6-bit dist-slot tree; special footers (1–5-bit reverse); 4-bit align).
 
-Break-evens for the ≥ +5% bar (receipted band): 2.67 (P=8 floor) ..
-4.00–5.33. Measured 2.09 misses all of them — the matched lane lands
-*0.25 bits below the normal lane it was meant to rescue*, and the
-whole-route arithmetic tops out under the bar at every prepared reading.
+| route | walks / decoded bits | pooled E[K] | best-case wall (P=8) | central | pessimistic |
+|---|---|---|---|---|---|
+| whole family, 31.32% of rc bits | 603,501,116 / 1,048,459,319 | 1.105/walk (0.636/bit) | **−2.60%** | −25.37% | −34.01% |
+| tree-window subpool (speculable trees), 17.16% of rc | 129,395,601 / 574,353,804 | **2.034** | **+1.71%** | −3.17% | −5.21% |
+| fantasy ceiling: family at full commits | — | 1.737 (E[K]=n̄) | +4.60% | −18.17% | −27.41% |
+| fantasy ceiling: subpool at full commits | — | 4.439 | +7.58% | +2.70% | +0.17% |
 
-## The honest finding: the mechanism is real, the mass is not
+Break-evens for the ≥ +5% bar (receipted band, per walk,
+width-independent): 2.67 (P=8 floor) .. 4.00–5.33. Measured 2.03 on the
+speculable subpool misses all of them — the only bar-clearing cell is a
+fantasy full-commit ceiling at the optimistic-prepare reading, which
+lands at +0.17% pessimistic.
 
-- **The matched-lane mechanism the condition asked about is CONFIRMED.**
-  The matched walk (match-biased chain over the same `0x300` sub-row
-  table, biased by the `dict.get_byte(reps[0])` leading-run byte) is
-  replay-legal (I1 carries over — node ids stay distinct; new test
-  machine-checks the replay against the live `RangeDecoder`). Where the
-  stream truly continues a run, the match-biased slots commit deep and
-  the depth is exactly the leading-run prefix: data.csv agreement per
-  level 100/96.8/96.3/85.8/67.5% (row-ML E[K] = **5.26**), ecoli 5.95,
-  data.json 5.13, data.sqlite 4.85, access.log 4.72 — all *above* the
-  normal lane on the same members (sqlite 4.85 vs 3.20).
-- **But the lane's mass sits where the run byte predicts nothing.**
-  79.9% of all 37,759,897 census matched walks are
-  `weights.safetensors`, whose matched lane commits E[K] = 1.61 with a
-  *below-coin* level-0 agreement (47.7% — in aligned float rows the
-  rep-0 probe byte's MSB anti-correlates with the next byte). The 8
-  members with E[K] ≥ 4.0 hold 4.63% of matched mass. Granting every
-  ≥ 4.0-member walk a fantasy full K = 8 commit lifts the pooled lane
-  only to **2.024** — still under the 2.67 floor. Same shape as receipt
-  #10's normal-lane finding, one lane over: high-K where there is no
-  mass, no depth where the mass is.
-- **Ceiling check:** on its own 9.0% share the matched lane cannot carry
-  the +5% bar even at perfect commits (E[K] = 8 everywhere → +4.75%
-  ceiling); the both-lanes pool is not structurally capped (+29.9% at
-  fantasy depth) — what fails is the *measured* depth.
-- Static zero-information form: dead again (pooled E[K] = 1.134; the
-  matched bytes' leading-zero shape carries no lane-specific skew).
+Per class (row-ML, replay-identical verify):
+
+| class | bits (% of rc) | E[K] | note |
+|---|---:|---:|---|
+| is_match | 302.8M (9.05%) | 0.860 | 1-bit walk: structurally capped, below every break-even |
+| rep-decisions | 114.7M (3.43%) | 0.849 | same shape |
+| len choice0/choice1 | 56.7M (1.69%) | 0.827 / 0.739 | same shape |
+| len low / mid | 127.4M (3.81%) | 2.004 / 1.705 | width-3 windows, below the floor |
+| len high | 32.7M (0.98%) | **4.391** | P(K≥4) 64.9% — depth is real, mass is 1% of rc |
+| dist-slot | 248.6M (7.43%) | 2.582 | the family's real preparation problem: 7.4% of rc, still under the floor |
+| dist specials / align | 165.6M (4.95%) | 1.349 / 1.324 | reverse-footer rows stay near-mid |
+
+## The honest finding: the trees can window, the arithmetic still fails
+
+- **The legality carries over verbatim.** Every measured walk visits each
+  node at most once, so the I1 frozen-replay identity (receipt #10)
+  extends to the match-path trees with no new legality: machine-checked
+  against the live `RangeDecoder` per step `(code, range, bound,
+  decision, node)` — forward and reverse trees, mid-window pulls
+  included. The row is read (probability-blind forms stay receipted
+  dead, I4).
+- **The window unit is one tree walk, held conservatively.** A multi-tree
+  span (is_match → is_rep reads the same `state` before any update) would
+  need the hypothesis to model the branch *between* the trees — I3's
+  data-dependent-row-selection shape, one fork deeper. Not credited
+  anywhere; a hypothetical GO would have to carry that legality question
+  itself.
+- **Depth is found exactly where the rows are steep, and the mass is
+  thin exactly where the depth is thin.** len-high (the engine's only
+  8-bit tree) commits 4.39 of 8; dist-slot 2.58 of 6;
+  weights.safetensors is the subpool's deepest member (2.612) — *still
+  under the 2.67 optimistic-prepare floor* — at 8.2% of its own rc
+  bits. No census member's speculable surface breaks the floor.
+- **The 1-bit classes are measured out structurally** (E[K] 0.62–0.99
+  per member, 0.74–0.86 pooled): a 1-bit walk cannot clear a 2.67
+  break-even no matter what its row looks like.
+- **The census weight map is now fully measured**: normal-literal
+  47.72% @ 2.127 (#10/#11) · matched-literal 9.02% @ 1.877 (#12) ·
+  match-path trees 31.32% @ 1.105/walk (this receipt; speculable subpool
+  17.16% @ 2.034) · direct-distance bits 10.87% — out of family, and
+  already receipted (the batched-asm'd class of the asm-lane verdict;
+  no probability row to freeze). The receipts' "~34% rep/len/dist"
+  framing reconciles as the attr-billed family mass (32.39% incl.
+  is_match; the special footers' attr cell bills probabilities Σ2^m,
+  35.9M delta vs decoded bits, printed per run).
+- **Every reading is logged in the printed pooled block** (per class,
+  pools, ceilings, decision) and in per-member `TSV c3` rows.
 
 ## Honest framing
 
 - Measurement receipt, not implementation — the replay runs on the
-  production walk stream (parse fixed); the verify is receipt #10's I1
-  (frozen replay ≡ sequential, now machine-checked for the matched
-  chain); the **row is read** — probability-blind forms stay receipted
-  dead (I4, 20.6%).
-- The match-byte context is decode-time dict state read *before* the
-  walk (`dict.get_byte(reps[0])`) — no I3 cross-symbol fork is opened;
-  the lane selection (`is_match`, rep decision) stays out of window
-  exactly as in receipt #10.
-- The within-window ledger is now closed on **both** literal lanes
-  (pooled 2.09 over the family's reachable 56.7% of census rc bits vs
-  the ≥ 4.0–5.33 break-even band). Reopening condition 3 — cross-row
-  legality past I3, or the rep/len/dist trees (~34% of rc bits) with the
-  same I1/I2 discipline — is the family's only remaining named path.
+  production walk stream (parse fixed); the verify is I1, and the
+  parse-re-derivation differential a real prototype would absorb is
+  journaled, not absorbed.
+- With #13 the decode-redesign family has a measured row for every
+  rc-bit class its window could ever reach. What remains is not a
+  measurement question but a legality question: the cross-row
+  (within-fork-chain) route past I3 — a property of the matrix, already
+  argued by I3's data-dependence, with no instrument left to cheapen.
+- The reusable artifact: the tree-walk hook + replay machinery
+  generalizes the receipts' instrument to any variable-width window
+  (one hook + one fold per new class), and the per-member tree-class
+  ledger (§3 of the receipt) is what any legality-matrix proposal must
+  reconcile with.
 
 ## Instrument
 
-- `src/decode/spec_attr.rs`: C2 block — `MatchedWalkState` (frozen
-  full-row snapshot), `matched_begin` hook, `matched_replay` (the
-  matched chain's step-exact `decode_bit` mirror), `fold_matched`
-  (commit depths + per-level leading-run agreement + leading-agreement
-  length), `c2_reset`/`c2_take_snapshot` (read-and-reset), 3 new tests.
-- `examples/spec_depth.rs`: `--c2` mode (per-member matched-lane rows,
-  ML curve, leading-run profiles, `TSV c2` machine rows) + the
-  weight-mapped totals block that prints the census arithmetic and the
-  GO/NO-GO decision in the receipt-#11 §4 conventions.
-- `src/decode/engine.rs`: one hook call in the matched branch (compiles
-  to a no-op without `spec-attr`).
+- `src/decode/spec_attr.rs`: C3 block — `MatchTreeWalkState` (frozen
+  tree-row snapshot + width + bit order), `bit_begin`/`tree_begin`
+  hooks, `match_tree_replay` (the step-exact `decode_bit` mirror over
+  the walk's own node chain, forward/reverse), `c3_fold`
+  (commit-depth histograms per class + per-level ML rows + walk/bit
+  cells), `c3_reset`/`c3_take_snapshot` (read-and-reset), 2 new tests.
+- `examples/spec_depth.rs`: `--c3` mode (per-member per-class rows,
+  ML curves, `TSV c3` machine rows) + the weight-mapped totals block
+  (per-class and pooled wall arithmetic at the receipted band, fantasy
+  ceilings, GO/NO-GO decision) + the census weight-map print.
+- `src/decode/engine.rs`: 14 feature-gated hook sites riding the
+  match-path walks (compiles to no-ops without `spec-attr`; attr bump
+  placement unchanged).
 - Nothing else; default output byte-identical to the pristine binary.
 
 ## Gates
 
-- **Baseline reproduction (receipt-#11 numbers, exact)** — pristine
-  `e72ada7` binary: census row-ML E[K] = **2.127**, P(K≥4) = 25.4%,
-  199,622,433 normal / 37,759,897 matched walks, 3,347,436,072 rc bits,
-  blind 20.62%, bench body counters 129,873 / 587 / 133,025 /
-  1,205,509; `--h81` reproduces H-A **2.0710** / H-B **2.0625** /
-  baseline 2.1269 on the same walk histograms.
+- **Baseline reproduction (receipt-#11/#12 numbers, exact)** — pristine
+  `7581a05` binary: `--h81` H-A **2.0710** / H-B **2.0625** / baseline
+  **2.1269** on 199,622,433 walks; `--c2` both-lanes **2.0871**
+  (normal 47.72% + matched 9.02%, rc 3,347,436,072) / matched-lane
+  **1.8767** / static **1.1340** on 37,759,897 matched walks; bench body
+  counters 129,873 / 587 / 133,025 / 1,205,509 verbatim.
 - **No-perturbation proof** — this branch's binary in default mode is
   byte-identical to the pristine binary's on the bench body **and** the
-  24-member census (full-text diffs; only the `ms=` wall-clock cell
-  differs). In-run differential gates: `c2walks == engine
-  SLOT_LIT_MATCHED/8` asserted per body; walk-count gates unchanged.
-- `cargo test` **73 / 0** (default) · **85 / 0**
-  (`decode-attr,spec-attr`; receipted 82 + 3 new C2 tests: the matched
-  I1 identity incl. mid-window pulls and full-biased-lane walks, the
-  lane-decay node-chain shape, fold/count/reset) · `cargo fmt --check`
-  ✓ · `cargo clippy --all-targets -- -D warnings` ✓ on both feature
-  sets.
+  24-member census, and the `--h81 --c2` pair re-run on this branch
+  reproduces the pooled TSV rows exactly (full-text diffs; the only
+  differing cell is `ms=`). In-run differential gates: c3 walk/bit cells
+  equal the engine's attr slots per member (is_match walks,
+  rep-decision walks, dist-slot/align bits, the three length cells, the
+  choice0/choice1 walk identities); decode is byte-exact per member
+  before the counters are read.
+- `cargo test` **73 / 0** (default) · **87 / 0** (`decode-attr,
+  spec-attr`; receipted 85 + 2 new C3 tests: the match-path I1 identity
+  incl. mid-window pulls and reverse-tree bit order, fold/count/reset)
+  · `cargo fmt --check` ✓ · `cargo clippy --all-targets -- -D warnings`
+  ✓ on both feature sets.
 
 ## Files
 
-- `study/decode-redesign-condition2.md` — the receipt (measured
-  distributions incl. the 24-member matched-lane table, arithmetic,
-  ceiling/granted-mass caps, closing ledger entry).
+- `study/decode-redesign-condition3.md` — the receipt (legality
+  surface + the 14-site hook map, measured per-class/per-member
+  tables, the weight-map arithmetic incl. the attr-billing
+  reconciliation, ceilings, closing ledger entry).
 - `src/decode/spec_attr.rs`, `examples/spec_depth.rs`
-  (+`engine.rs` one hook call), `title.txt`/`body.md`.
+  (+`src/decode/engine.rs` hook sites), `title.txt`/`body.md`.
 - Reproduction: `cargo run --release --example spec_depth
-  --features decode-attr,spec-attr -- --c2 <members…>` (no file list =
-  the decode-attr bench body).
+  --features decode-attr,spec-attr -- --c3 <members…>` (no file list =
+  the decode-attr bench body, then the 2 MiB `fixtures::mixed` paired
+  reference).

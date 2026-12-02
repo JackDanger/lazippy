@@ -894,6 +894,421 @@ fn fold_matched(w: &MatchedWalkState, byte: u8) {
     C2_LEAD[lead].fetch_add(1, Ordering::Relaxed);
 }
 
+// ── C3: reopening condition 3's match-path tree class, measured ──────────────
+//
+// Receipt #10 §8 (condition 3) names the last unmeasured class of the
+// family's window: "an explicit extension of the legality matrix to the
+// rep/len/dist trees (~34% of census rc bits) with the same I1/I2
+// discipline". Receipt #12 handed the family off with both literal lanes
+// measured (pooled 2.09 over 56.7% of rc bits) and this class open. The
+// `C3` block below gives the match-path walks the same instrument the
+// literal walks have: at every match-path tree walk the production engine
+// now snapshots the frozen row (the tree's probability slice, whose nodes
+// the walk reads — each node at most once per walk, exactly the I1
+// premise) plus the range-coder state; at walk end it folds the true
+// symbol through the row-ML / static model pair, replay-identically
+// (`match_tree_replay`, the state-evolution mirror of `decode_bit`).
+//
+// The classes are the production walk units of the match path — one
+// measurement per *tree walk*, receiving K = row-ML leading-agreement
+// length (0..=n, the walk's decoded-bit width n):
+//
+// - `is_match` (1-bit decision):  K ∈ 0..=1, n = 1  (slot `SLOT_IS_MATCH`)
+// - rep-decision chain (is_rep / is_rep0 / is_rep0_long / is_rep1 /
+//   is_rep2): 1-bit decisions each, pooled (slot `SLOT_REP_DECISION`)
+// - `len` choice[0] / choice[1]: 1-bit decisions; the low (3-bit), mid
+//   (3-bit) and high (8-bit) alphabets: forward bit trees
+// - `dist` slot tree (6-bit, forward), special footers (reverse trees,
+//   1..=5 bits), align footer (4-bit reverse tree)
+//
+// Out of family (receipted, not measured here): the direct-distance bits —
+// `decode_direct_bits` carries no probability row at all (they are the
+// batched asm'd family of the asm-lane receipt; nothing to freeze, K
+// undefined).
+//
+// Boundaries stated honestly: the window unit is one tree walk. An
+// in-fork-chain window spanning two adjacent trees (e.g. is_match →
+// is_rep, both read at the same `state` before any update) would need the
+// hypothesis to model the branch BETWEEN the trees (its outcome selects
+// which node chain comes next) — the same "row selection is
+// data-dependent" shape I3 keeps out of the family one level of fork
+// deeper. This instrument does not credit such spans, so the pooled
+// arithmetic reads are the conservative (the mass is not granted any
+// cross-tree depth); a condition-3 GO would have to carry that legality
+// question itself. Measurement only: feature-gated, nothing here feeds
+// production decode.
+
+const C3_CLASSES: usize = 10;
+
+/// The literal-vs-match decision bit (`is_match[state][pos_state]`).
+pub const C3_IS_MATCH: usize = 0;
+/// The rep-decision chain (`is_rep`/`is_rep0`/`is_rep0_long`/`is_rep1`/
+/// `is_rep2`), the attr receipt's `SLOT_REP_DECISION` class.
+pub const C3_REP_DECISION: usize = 1;
+/// The length coder's first choice bit.
+pub const C3_LEN_CHOICE0: usize = 2;
+/// The length coder's second choice bit (only read on choice0 = 1).
+pub const C3_LEN_CHOICE1: usize = 3;
+/// The 3-bit low length alphabet tree.
+pub const C3_LEN_LOW: usize = 4;
+/// The 3-bit mid length alphabet tree.
+pub const C3_LEN_MID: usize = 5;
+/// The 8-bit high length alphabet tree.
+pub const C3_LEN_HIGH: usize = 6;
+/// The 6-bit distance slot tree.
+pub const C3_DIST_SLOT: usize = 7;
+/// The distance special footers: reverse trees of 1..=5 bits.
+pub const C3_DIST_SPECIAL: usize = 8;
+/// The 4-bit align footer (reverse tree).
+pub const C3_DIST_ALIGN: usize = 9;
+
+// C3 commit-length histograms (index = committed bits 0..=8; class-width
+// maxima are 1,1,1,1,3,3,8,6,5,4 — the upper cells stay zero per class).
+// Row-ML per class + the static zero-info degenerate pair.
+static C3_WALKS: [AtomicU64; C3_CLASSES] = [const { AtomicU64::new(0) }; C3_CLASSES];
+static C3_BITS: [AtomicU64; C3_CLASSES] = [const { AtomicU64::new(0) }; C3_CLASSES];
+static C3_K_ML: [[AtomicU64; 9]; C3_CLASSES] =
+    [const { [const { AtomicU64::new(0) }; 9] }; C3_CLASSES];
+static C3_K_STAT: [[AtomicU64; 9]; C3_CLASSES] =
+    [const { [const { AtomicU64::new(0) }; 9] }; C3_CLASSES];
+// Per-level ML-match rows (index = walk bit; the class's own width caps it).
+static C3_ML_MATCH: [[AtomicU64; 8]; C3_CLASSES] =
+    [const { [const { AtomicU64::new(0) }; 8] }; C3_CLASSES];
+
+/// Frozen match-path tree walk state captured by [`tree_begin`] /
+/// [`bit_begin`]: the tree's probability slice (index = node id, `0`
+/// unused padding for bit walks), the range-coder state at walk start, and
+/// the walk's decoded-bit width + bit order.
+pub struct MatchTreeWalkState {
+    class: usize,
+    /// The walk's decoded-bit width (`n`): 1 for the decision bits, 3/3/8
+    /// for the length alphabets, 6 for the slot tree, 1..=5 for the
+    /// special footers, 4 for align.
+    bits: usize,
+    /// Reverse-tree bit order: true when the walk maps walk bit `j` to
+    /// symbol bit `j` (`decode_reverse_bit_tree`), false for forward
+    /// trees (bit `n − 1 − j`, `decode_bit_tree`).
+    reverse: bool,
+    probs: Box<[u16]>,
+    code: u32,
+    range: u32,
+}
+
+impl MatchTreeWalkState {
+    fn capture(
+        class: usize,
+        probs: &[u16],
+        bits: usize,
+        reverse: bool,
+        code: u32,
+        range: u32,
+    ) -> Self {
+        Self {
+            class,
+            bits,
+            reverse,
+            probs: probs.to_vec().into_boxed_slice(),
+            code,
+            range,
+        }
+    }
+}
+
+#[cfg(feature = "spec-attr")]
+thread_local! {
+    static INFLIGHT_TREE: RefCell<Option<MatchTreeWalkState>> = const {
+        RefCell::new(None)
+    };
+}
+
+/// Hook at a 1-bit decision walk start (a tree walk of width `n = 1` whose
+/// row is the single probability slot the walk will read). No-op
+/// (optimized out) without the `spec-attr` feature.
+#[inline(always)]
+pub fn bit_begin(class: usize, prob: u16, code: u32, range: u32) {
+    #[cfg(feature = "spec-attr")]
+    {
+        INFLIGHT_TREE.with(|w| {
+            *w.borrow_mut() = Some(MatchTreeWalkState::capture(
+                class,
+                &[0, prob],
+                1,
+                false,
+                code,
+                range,
+            ));
+        });
+    }
+    #[cfg(not(feature = "spec-attr"))]
+    {
+        let _ = (class, prob, code, range);
+    }
+}
+
+/// Hook at a multi-bit tree walk start: snapshot the frozen tree row (the
+/// probability slice the walk will read) and the range-coder state. No-op
+/// without the feature.
+#[inline(always)]
+pub fn tree_begin(class: usize, probs: &[u16], reverse: bool, code: u32, range: u32) {
+    #[cfg(feature = "spec-attr")]
+    {
+        debug_assert!(
+            probs.len().is_power_of_two() && probs.len() >= 2,
+            "tree rows are power-of-two wide"
+        );
+        let bits = log2_exact(probs.len());
+        INFLIGHT_TREE.with(|w| {
+            *w.borrow_mut() = Some(MatchTreeWalkState::capture(
+                class, probs, bits, reverse, code, range,
+            ));
+        });
+    }
+    #[cfg(not(feature = "spec-attr"))]
+    {
+        let _ = (class, probs, reverse, code, range);
+    }
+}
+
+/// Exact log2 of a power of two (the tree-row width → decoded-bit width):
+/// for `n = 1 << k` the log2 is k, exactly `n`'s trailing-zero count.
+#[cfg(feature = "spec-attr")]
+fn log2_exact(n: usize) -> usize {
+    let log = n.trailing_zeros() as usize;
+    debug_assert_eq!(1usize << log, n, "tree rows are power-of-two wide");
+    log
+}
+
+/// Hook at a 1-bit decision walk end: the true bit. Rides the same
+/// read-and-reset pattern as the other instrument hooks; folds the
+/// matching [`bit_begin`] snapshot. No-op without the feature.
+#[inline(always)]
+pub fn bit_end(bit: u32) {
+    #[cfg(feature = "spec-attr")]
+    {
+        tree_end(bit);
+    }
+    #[cfg(not(feature = "spec-attr"))]
+    {
+        let _ = bit;
+    }
+}
+
+/// Hook at a tree walk end: the decoded symbol (`decode_bit_tree`'s
+/// returned value, `decode_reverse_bit_tree`'s result, or the 1-bit
+/// decision's bit). Folds the matching begin-snapshot through the
+/// replay-identical measurement. No-op without the feature.
+#[inline(always)]
+pub fn tree_end(value: u32) {
+    #[cfg(feature = "spec-attr")]
+    {
+        let walk = INFLIGHT_TREE.with(|w| w.borrow_mut().take());
+        if let Some(walk) = walk {
+            c3_fold(&walk, value);
+        }
+    }
+    #[cfg(not(feature = "spec-attr"))]
+    {
+        let _ = value;
+    }
+}
+
+/// Full replay of one match-path tree walk: the true walk bits with
+/// per-step state plus the two commit depths and per-level flags. The
+/// state evolution mirrors `decode_bit` exactly (see [`replay`]); the bit
+/// sequence is the tree walk's truth (its node chain is fixed by the
+/// decoded symbol), pre-captured, so nothing depends on the pulled bytes.
+///
+/// Legality (I1, receipt-#10 wording extended one class over): each node
+/// of the tree is visited at most once per walk, so the row frozen at walk
+/// start supplies every probability the walk reads, and the frozen replay
+/// reproduces the sequential decisions bit for bit — machine-checked
+/// against the live `RangeDecoder` by the instrument's test.
+#[derive(Clone, Debug)]
+pub struct MatchTreeReplay {
+    /// Per walk bit (`0..bits`); only the first `bits` steps stand.
+    pub steps: [Step; WALK_BITS],
+    /// The walk's decoded-bit width (`n`).
+    pub bits: usize,
+    /// Row-ML committed depth: first divergence of the frozen-row ML
+    /// hypothesis (WALK_BITS = full commit).
+    pub k_ml: usize,
+    /// Static zero-info committed depth: leading zero bits of the walk.
+    pub k_stat: usize,
+    /// Per walk bit: the row-ML guess matched the true bit.
+    pub ml_match: [bool; WALK_BITS],
+}
+
+pub fn match_tree_replay(w: &MatchTreeWalkState, value: u32) -> MatchTreeReplay {
+    let mut steps = [Step {
+        code: None,
+        range: 0,
+        bound: 0,
+        prob: 0,
+        node: 1,
+        norm: false,
+    }; WALK_BITS];
+    let mut ml_match = [false; WALK_BITS];
+    let mut k_ml = WALK_BITS;
+    let mut k_stat = WALK_BITS;
+
+    let mut node: u16 = 1;
+    let mut code = w.code;
+    let mut range = w.range;
+    let mut code_known = true;
+
+    for j in 0..w.bits {
+        let bit = if w.reverse {
+            (value >> j) & 1
+        } else {
+            (value >> (w.bits - 1 - j)) & 1
+        };
+        let norm = range < TOP_VALUE; // decode_bit's pull/normalize test
+        if norm {
+            range <<= 8; // push_byte's range shift; the byte itself is opaque
+            code_known = false;
+        }
+        let prob = w.probs[node as usize];
+        let bound = (range >> 11) * u32::from(prob);
+        let code_in = if code_known { Some(code) } else { None };
+        if code_known && bit == 1 {
+            code -= bound; // decode_bit's `code -= bound & mask(default)`
+        }
+        steps[j] = Step {
+            code: code_in,
+            range,
+            bound,
+            prob,
+            node,
+            norm,
+        };
+        // The ML hypothesis is read at the true node while the commit
+        // holds, so the guess below is the hypothesis the speculator
+        // would have guessed there (the receipted model-(b) form).
+        let hit = (prob >= PROB_MID_VALUE) == (bit == 0);
+        if hit {
+            ml_match[j] = true;
+        } else if k_ml == WALK_BITS {
+            k_ml = j;
+        }
+        // The static zero-information model degenerates to the all-mid
+        // row: its commit length is the walk's leading zero bits.
+        if bit == 0 {
+            // the leading zero run continues
+        } else if k_stat == WALK_BITS {
+            k_stat = j;
+        }
+        // Node advance and range update drive the next step (truth-
+        // conditioned; identical to the decoder's evolution).
+        node = (node << 1) | bit as u16;
+        range = if bit == 0 { bound } else { range - bound };
+    }
+    // Full-commit sentinel: WALK_BITS is the not-yet-diverged marker;
+    // a walk narrower than 8 bits commits at most its own width.
+    if k_ml == WALK_BITS {
+        k_ml = w.bits;
+    }
+    if k_stat == WALK_BITS {
+        k_stat = w.bits;
+    }
+    MatchTreeReplay {
+        steps,
+        bits: w.bits,
+        k_ml,
+        k_stat,
+        ml_match,
+    }
+}
+
+/// Placeholder no-op kept only to document that the static model's commit
+/// length is the walk's leading zero bits (its first 1-bit) — see the
+/// `k_stat` bookkeeping above; nothing to compute here.
+fn k_stat_record() {}
+
+/// The C3 fold: replay the walk against its frozen tree snapshot and count
+/// the row-ML / static commit depths plus the per-level ML-match profile
+/// and the walk's own decoded-bit mass (the class's weight-map cell).
+fn c3_fold(w: &MatchTreeWalkState, value: u32) {
+    let r = match_tree_replay(w, value);
+    C3_WALKS[w.class].fetch_add(1, Ordering::Relaxed);
+    C3_BITS[w.class].fetch_add(r.bits as u64, Ordering::Relaxed);
+    C3_K_ML[w.class][r.k_ml].fetch_add(1, Ordering::Relaxed);
+    C3_K_STAT[w.class][r.k_stat].fetch_add(1, Ordering::Relaxed);
+    for j in 0..r.bits {
+        if r.ml_match[j] {
+            C3_ML_MATCH[w.class][j].fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Instrument telemetry for the match-path tree classes (read-and-reset,
+/// the [`take_snapshot`] pattern).
+#[derive(Default, Clone, Copy, Debug)]
+pub struct C3Snapshot {
+    /// Walks per class (the fold's `tree_end` unit).
+    pub walks: [u64; C3_CLASSES],
+    /// Decoded bits per class (Σ walks × the class's per-walk width).
+    pub bits: [u64; C3_CLASSES],
+    /// Row-ML commit-depth histograms per class (index = K; upper cells
+    /// beyond a class's width stand zero).
+    pub k_ml: [[u64; 9]; C3_CLASSES],
+    /// Static zero-info commit-depth histograms per class.
+    pub k_stat: [[u64; 9]; C3_CLASSES],
+    /// Per-level ML-match rows per class (index = walk bit).
+    pub ml_match: [[u64; 8]; C3_CLASSES],
+}
+
+/// Class count for the snapshot cross-checks (public: the example asserts
+/// against the `decode-attr` slots with these dimensions).
+pub const C3_CLASS_COUNT: usize = C3_CLASSES;
+
+/// Reset the match-path tree counters (and drop any stale in-flight walk):
+/// call before the decode whose tree walks are to be measured; read after
+/// with [`c3_take_snapshot`].
+pub fn c3_reset() {
+    #[cfg(feature = "spec-attr")]
+    INFLIGHT_TREE.with(|w| *w.borrow_mut() = None);
+    for c in C3_WALKS
+        .iter()
+        .chain(C3_BITS.iter())
+        .chain(C3_K_ML.iter().flatten())
+        .chain(C3_K_STAT.iter().flatten())
+        .chain(C3_ML_MATCH.iter().flatten())
+    {
+        c.store(0, Ordering::Relaxed);
+    }
+}
+
+/// Read and reset the match-path tree counters.
+pub fn c3_take_snapshot() -> C3Snapshot {
+    #[cfg(feature = "spec-attr")]
+    INFLIGHT_TREE.with(|w| *w.borrow_mut() = None);
+    fn take<const N: usize>(arr: &[AtomicU64; N]) -> [u64; N] {
+        std::array::from_fn(|i| arr[i].swap(0, Ordering::Relaxed))
+    }
+    C3Snapshot {
+        walks: take(&C3_WALKS),
+        bits: take(&C3_BITS),
+        k_ml: C3_K_ML
+            .iter()
+            .map(take)
+            .collect::<Vec<[u64; 9]>>()
+            .try_into()
+            .unwrap(),
+        k_stat: C3_K_STAT
+            .iter()
+            .map(take)
+            .collect::<Vec<[u64; 9]>>()
+            .try_into()
+            .unwrap(),
+        ml_match: C3_ML_MATCH
+            .iter()
+            .map(take)
+            .collect::<Vec<[u64; 8]>>()
+            .try_into()
+            .unwrap(),
+    }
+}
+
 /// Read and reset the folded counters (the `decode-attr` pattern: one
 /// snapshot after the decode, then zeros for the following run).
 pub fn take_snapshot() -> SpecSnapshot {
@@ -1604,5 +2019,265 @@ mod tests {
         let empty = c2_take_snapshot();
         assert_eq!(empty.k_ml.iter().sum::<u64>(), 0);
         assert_eq!(empty.lead.iter().sum::<u64>(), 0);
+    }
+
+    /// The condition-3 I1 identity, machine-checked on real range-coder
+    /// streams: the match-path tree walks — forward trees (the length
+    /// alphabets' and the dist-slot tree shape), reverse trees (the
+    /// special/align footers), and the 1-bit decision walks — decoded
+    /// sequentially by the actual `RangeDecoder` replay identically under
+    /// the frozen tree snapshot: same (code, range, bound, decision, node)
+    /// per step, including mid-window normalization pulls; and both commit
+    /// depths agree with independent recomputations from the frozen row.
+    #[test]
+    fn match_tree_replay_reproduces_sequential_decode() {
+        // Script: one entry per tree walk (row, width, reverse, symbol).
+        let mut script: Vec<(Vec<u16>, usize, bool, u32)> = Vec::new();
+        let mut enc = RangeEncoder::new();
+        let mut state: u64 = 0x0DEF_ACED_5EED_C0DE;
+        // The scripted walk's encoder mirror of the tree conventions.
+        fn encode_tree_walk(
+            enc: &mut RangeEncoder,
+            row: &mut [u16],
+            w: usize,
+            reverse: bool,
+            sym: u32,
+        ) {
+            let mut node = 1usize;
+            for j in 0..w {
+                let bit = if reverse {
+                    (sym >> j) & 1
+                } else {
+                    (sym >> (w - 1 - j)) & 1
+                };
+                enc.encode_bit(&mut row[node], bit);
+                node = (node << 1) | bit as usize;
+            }
+        }
+        for _ in 0..256 {
+            // Mixed widths and orders: 1-bit decisions, 3/6/8-bit forward
+            // trees, 2/4-bit reverse trees.
+            let (w, reverse) = match next(&mut state) % 6 {
+                0 => (1, false),
+                1 => (3, false),
+                2 => (6, false),
+                3 => (8, false),
+                4 => (2, true),
+                _ => (4, true),
+            };
+            let mut row: Vec<u16> = vec![0; 1usize << w];
+            for slot in row[1..].iter_mut() {
+                *slot = match next(&mut state) % 5 {
+                    0 => u32::from(PROB_MID_VALUE),
+                    1 => 1800, // 0-heavy: fast normalization on 1-bits
+                    2 => 256,  // 1-heavy
+                    3 => 2047, // extreme 0-skew
+                    _ => 1,    // extreme 1-skew
+                } as u16;
+            }
+            let sym = match next(&mut state) % 5 {
+                0 => 0,
+                1 => (1u32 << w) - 1, // all-ones
+                2 => (1u32 << w) - 2, // diverges at bit 0 (forward)
+                _ => next(&mut state) & ((1u32 << w) - 1),
+            };
+            script.push((row.clone(), w, reverse, sym));
+            encode_tree_walk(&mut enc, &mut row, w, reverse, sym);
+        }
+        // Deterministic guards on mid rows: every node guesses 0, so an
+        // all-zero forward symbol commits fully (k_ml = w) and a reverse
+        // all-ones symbol misses at bit 0.
+        for (w, reverse, sym) in [(3usize, false, 0u32), (2, true, 3)] {
+            let row: Vec<u16> = vec![PROB_MID_VALUE; 1usize << w];
+            script.push((row, w, reverse, sym));
+            let mut row_enc = vec![PROB_MID_VALUE; 1usize << w];
+            encode_tree_walk(&mut enc, &mut row_enc, w, reverse, sym);
+        }
+        enc.finish();
+        let stream = enc.take_output();
+
+        // Pass 1: sequential truth, logging the pre-decode_bit state per
+        // step (the engine's begin-hook reads exactly these).
+        let mut rc = RangeDecoder::new(&stream).unwrap();
+        let mut log: Vec<Vec<(u32, u32, u32, u32)>> = Vec::new(); // (code, range, bit, node)
+        for (row, w, reverse, sym) in &script {
+            let mut row = row.clone();
+            let mut node = 1usize;
+            let mut steps = Vec::new();
+            for _ in 0..*w {
+                let pre = (rc.code(), rc.range());
+                let pre_node = node as u32;
+                let bit = rc.decode_bit(&mut row[node]);
+                node = (node << 1) | bit as usize;
+                steps.push((pre.0, pre.1, bit, pre_node));
+                let _ = (reverse, sym);
+            }
+            log.push(steps);
+        }
+
+        // Pass 2: the frozen replay — the per-walk start state comes from
+        // the sequential pass's pre-step-0 entry, exactly what
+        // `tree_begin`/`bit_begin` capture in production.
+        let mut replays = Vec::new();
+        for (i, (row, w, reverse, sym)) in script.iter().enumerate() {
+            let (start_code, start_range, _, _) = log[i][0];
+            let walk = MatchTreeWalkState {
+                class: 0,
+                bits: *w,
+                reverse: *reverse,
+                probs: row.clone().into_boxed_slice(),
+                code: start_code,
+                range: start_range,
+            };
+            let r = match_tree_replay(&walk, *sym);
+            // Independent recomputes: first ML divergence / first 1-bit.
+            let mut node = 1usize;
+            let mut expect_ml = *w;
+            let mut expect_stat = *w;
+            for j in 0..*w {
+                let bit = if *reverse {
+                    (sym >> j) & 1
+                } else {
+                    (sym >> (w - 1 - j)) & 1
+                };
+                if usize::from(row[node] < PROB_MID_VALUE) != bit as usize && expect_ml == *w {
+                    expect_ml = j;
+                }
+                if bit == 1 && expect_stat == *w {
+                    expect_stat = j;
+                }
+                node = (node << 1) | bit as usize;
+            }
+            assert_eq!(r.bits, *w, "replay width must equal the script width");
+            assert_eq!(r.k_ml, expect_ml, "ML depth differs at walk {i}");
+            assert_eq!(r.k_stat, expect_stat, "static depth differs at walk {i}");
+            for (j, s) in r.steps[..*w].iter().enumerate() {
+                let (pre_code, pre_range, pre_bit, pre_node) = log[i][j];
+                assert_eq!(
+                    s.node as u32, pre_node,
+                    "tree node chain differs at walk {i} step {j}"
+                );
+                assert_eq!(
+                    s.norm,
+                    pre_range < TOP_VALUE,
+                    "normalization test diverged at walk {i} step {j}"
+                );
+                if s.norm {
+                    assert_eq!(
+                        s.range,
+                        pre_range << 8,
+                        "replayed normalization differs at walk {i} step {j}"
+                    );
+                } else {
+                    assert_eq!(
+                        s.range, pre_range,
+                        "replayed range differs at walk {i} step {j}"
+                    );
+                }
+                assert_eq!(
+                    s.bound,
+                    (s.range >> 11) * u32::from(row[s.node as usize]),
+                    "frozen bound differs at walk {i} step {j}"
+                );
+                assert_eq!(
+                    s.code.is_some(),
+                    !r.steps[..=j].iter().any(|t| t.norm),
+                    "code observability boundary is wrong at walk {i} step {j}"
+                );
+                if let Some(c) = s.code {
+                    assert_eq!(c, pre_code, "replayed code differs at walk {i} step {j}");
+                    assert_eq!(
+                        (c >= s.bound) as u32,
+                        pre_bit,
+                        "replayed decision diverged at walk {i} step {j}"
+                    );
+                }
+            }
+            replays.push(r);
+        }
+        // Fixture-quality guards: the script must exercise a mid-window
+        // normalization pull, a full commit, a bit-0 divergence, and walks
+        // with observable codes throughout.
+        assert!(
+            replays
+                .iter()
+                .any(|r| r.steps[..r.bits].iter().any(|s| s.norm)),
+            "fixture must exercise a mid-window normalization pull"
+        );
+        assert!(replays.iter().any(|r| r.k_ml == r.bits));
+        assert!(replays.iter().any(|r| r.k_ml == 0));
+        assert!(
+            replays
+                .iter()
+                .any(|r| r.steps[..r.bits].iter().all(|s| s.code.is_some())),
+            "fixture must include walks with observable codes throughout"
+        );
+    }
+
+    /// The condition-3 counters fold per walk and reset; both hook flavors
+    /// (the 1-bit decision pair and the tree pair) fold into the class's
+    /// histograms AND the walk/bit cells (lower bounds only: the counters
+    /// are process-global and fold under parallel engine-decode tests with
+    /// the feature on — the `spec_depth` single-process run asserts the
+    /// exact identity).
+    #[test]
+    fn c3_counters_fold_count_and_reset() {
+        let mid3 = [PROB_MID_VALUE; 8];
+        let midr4 = [PROB_MID_VALUE; 16];
+        c3_reset();
+        // A 1-bit decision walk: mid row guesses 0, the true bit is 1 —
+        // the guess misses at level 0 (k_ml = 0) and the static
+        // all-zero model also commits 0.
+        bit_begin(C3_IS_MATCH, PROB_MID_VALUE, u32::MAX, u32::MAX);
+        bit_end(1);
+        // A forward 3-bit tree walk: mid row guesses 0 everywhere, the
+        // symbol 0b000 commits fully on both models (k = 3).
+        tree_begin(C3_LEN_LOW, &mid3, false, 0, u32::MAX);
+        tree_end(0);
+        // A reverse 2-bit tree walk: value 0b10 decodes bits (0 then 1) in
+        // walk order — the second bit misses the all-0 guess (k = 1). The
+        // (code, range) = (MAX, MAX) state keeps the synthetic walk
+        // arithmetically consistent on any bit sequence.
+        tree_begin(C3_DIST_ALIGN, &midr4, true, u32::MAX, u32::MAX);
+        tree_end(0b1010);
+        let snap = c3_take_snapshot();
+        assert!(snap.walks[C3_IS_MATCH] >= 1, "the 1-bit walk must fold");
+        assert!(
+            snap.walks[C3_LEN_LOW] >= 1,
+            "the forward tree walk must fold"
+        );
+        assert!(
+            snap.walks[C3_DIST_ALIGN] >= 1,
+            "the reverse tree walk must fold"
+        );
+        assert_eq!(snap.bits[C3_IS_MATCH], snap.walks[C3_IS_MATCH], "width 1");
+        assert_eq!(snap.bits[C3_LEN_LOW], 3 * snap.walks[C3_LEN_LOW], "width 3");
+        assert_eq!(
+            snap.bits[C3_DIST_ALIGN],
+            4 * snap.walks[C3_DIST_ALIGN],
+            "width 4"
+        );
+        assert!(
+            snap.k_ml[C3_IS_MATCH][0] >= 1,
+            "the 1-guess miss lands at level 0"
+        );
+        assert!(
+            snap.k_ml[C3_LEN_LOW][3] >= 1,
+            "0b000 commits the full 3-bit tree"
+        );
+        assert!(
+            snap.k_stat[C3_LEN_LOW][3] >= 1,
+            "same leading zeros statically"
+        );
+        assert!(
+            snap.k_ml[C3_DIST_ALIGN][1] >= 1,
+            "the reverse walk's second bit misses"
+        );
+        // Reset zeroes walks, bits and histograms.
+        c3_reset();
+        let empty = c3_take_snapshot();
+        assert_eq!(empty.walks.iter().sum::<u64>(), 0);
+        assert_eq!(empty.bits.iter().sum::<u64>(), 0);
+        assert_eq!(empty.k_ml.iter().flatten().sum::<u64>(), 0);
     }
 }
