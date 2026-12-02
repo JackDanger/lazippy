@@ -23,6 +23,9 @@ default = ["optimization"]
 optimization = []
 # Compile-time decode attribution counters (zero cost when off).
 decode-attr = []
+# Speculative multi-bit decode instrument for the decode-redesign family
+# (measurement-only, rides the normal-literal walk; zero cost when off).
+spec-attr = []
 
 [dev-dependencies]
 criterion = { version = "0.5", features = ["html_reports"] }

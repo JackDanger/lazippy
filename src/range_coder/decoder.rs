@@ -68,6 +68,18 @@ impl<'a> RangeDecoder<'a> {
         self.pos
     }
 
+    /// Exact coder code at a walk boundary; read-only instruments (the
+    /// feature-gated `decode-attr`/`spec-attr` family) replay their metrics
+    /// on top and never mutate the coder.
+    pub fn code(&self) -> u32 {
+        self.code
+    }
+
+    /// Exact coder range at a walk boundary; see [`Self::code`].
+    pub fn range(&self) -> u32 {
+        self.range
+    }
+
     /// Pull the next byte into `code`; past-the-end reads serve zeros, which
     /// matches what a decoder reading a zero-padded stream would do. Valid
     /// streams never rely on the padding beyond the final flush.

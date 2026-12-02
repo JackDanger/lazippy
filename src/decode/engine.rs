@@ -10,6 +10,7 @@
 
 use super::attr;
 use super::dict::Dict;
+use super::spec_attr;
 use crate::error::{LazippyError, LazippyResult};
 use crate::range_coder::decoder::RangeDecoder;
 use crate::range_coder::decoder::PROB_INIT;
@@ -278,6 +279,10 @@ impl Engine {
 
         let mut symbol = 1u32;
         if in_literal_state {
+            // Spec-redesign family instrument (no-op without `spec-attr`):
+            // snapshot the frozen row + rc state; the walk's truth is folded
+            // by the matching `literal_end` below.
+            spec_attr::literal_begin(probs, rc.code(), rc.range());
             while symbol < 0x100 {
                 symbol = (symbol << 1) | rc.decode_bit(&mut probs[symbol as usize]);
             }
@@ -295,6 +300,7 @@ impl Engine {
             attr::bump(attr::SLOT_LIT_MATCHED, 8);
         }
         let byte = symbol as u8;
+        spec_attr::literal_end(byte);
         dict.push_literal(byte, out);
         self.global_pos += 1;
         self.update_literal_state();

@@ -38,6 +38,9 @@ pub const SLOT_HIGH_LEN_PAYLOAD: usize = 19; // bytes produced via high-tree len
 
 const SLOTS: usize = 20;
 
+/// Public alias for the counter-array length (in-process cross-checks).
+pub const SLOT_COUNT: usize = SLOTS;
+
 static CLASS_TOTALS: [AtomicU64; SLOTS] = [const { AtomicU64::new(0) }; SLOTS];
 
 /// No-op (optimized out) when the `decode-attr` feature is off.
@@ -132,6 +135,16 @@ const NAMES: [&str; SLOTS] = [
     "dict: get_byte",
     "high-len match bytes",
 ];
+
+/// Read-and-reset per-class totals, for in-process cross-checks (the
+/// `spec_depth` example diffs its own accounting against the engine's).
+pub fn snapshot() -> [u64; SLOT_COUNT] {
+    let mut out = [0u64; SLOT_COUNT];
+    for (o, c) in out.iter_mut().zip(CLASS_TOTALS.iter()) {
+        *o = c.swap(0, Ordering::Relaxed);
+    }
+    out
+}
 
 /// Per-class totals for one decode run (called once, after the decode).
 pub fn report(total_bytes: u64) {
