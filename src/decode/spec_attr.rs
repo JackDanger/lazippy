@@ -303,6 +303,147 @@ pub fn h81_take_snapshot() -> H81Snapshot {
     }
 }
 
+// ── C2: reopening condition 2's hypothesis lane, measured ────────────────────
+//
+// Receipt #10 §8 (condition 2) names the matched-literal lane: "a
+// matched-literal hypothesis model covering its census share (9.0% of rc
+// bits; 56–92% of walks where it is the dominant lane)". The walk the engine
+// runs there (`decode_literal`'s `in_literal_state == false` branch) reuses
+// the same `0x300` probability row the normal-literal walks read (the row's
+// content is the same sub-row table, selected by the previous byte exactly
+// as for normal literals), but indexes it match-biased: while the walk's
+// bits still agree with the leading-run byte — the `dict.get_byte(reps[0])`
+// probe read *before* the walk (decode-time dictionary state, not a
+// hypothesis) — level `j` reads the slot `0x100 + 0x100·m_j + symbol_j`
+// keyed by the run byte's bit `m_j`; after the first divergent bit the walk
+// falls onto the normal tree slots `symbol_j` (the lower half the
+// normal-lane walk would visit at the same levels) for the remainder. Both
+// node chains visit each node at most once per walk, so the I1 frozen
+// replay identity carries over verbatim (receipt #10 §3 already granted
+// this lane "yes within the walk (I1 holds: node ids stay distinct)").
+//
+// The models replayed are the normal-lane pair, on the matched walk's own
+// frozen row snapshot: row-ML (replay-identical verify, guess 0 iff
+// `p >= 1024` at the true node) and the static zero-information form
+// (all-mid degeneration; commit = the walk's leading zero bits — shaped by
+// the byte alone, unchanged by the lane). Measurement only: feature-gated,
+// nothing here feeds production decode; the verify is I1 per walk,
+// machine-checked against the live `RangeDecoder` by the instrument's test.
+//
+// The leading run's own divergence profile is counted per level
+// (`agree`: the walk's bit equals the run byte's bit) plus the leading
+// agreement length (`lead`, the level at which the walk leaves the biased
+// lanes) — the condition-2 receipt's "the leading run dominates as the
+// divergence source" statistic: the biased-slot regime ends exactly where
+// the new byte stops copying the run.
+
+const C2_NODES: usize = 0x300; // the full literal row: normal nodes 1..=255, match-biased 0x100..0x2FF
+
+// C2 commit-length histograms (index = committed bits 0..=8), per model.
+static C2_K_ML: [AtomicU64; 9] = [const { AtomicU64::new(0) }; 9];
+static C2_K_STAT: [AtomicU64; 9] = [const { AtomicU64::new(0) }; 9];
+// Per-level rows (index = walk bit 0..7).
+static C2_ML_MATCH: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
+static C2_AGREE: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
+// Leading agreement length histogram (index = level where the walk first
+// disagrees with the run byte, 0..=8; 8 = the byte copies the run exactly).
+static C2_LEAD: [AtomicU64; 9] = [const { AtomicU64::new(0) }; 9];
+
+/// Frozen matched-walk state captured by [`matched_begin`]: the full row
+/// (both node halves) and the range-coder state at walk start, plus the
+/// leading-run byte the walk is biased against.
+pub struct MatchedWalkState {
+    probs: Box<[u16; C2_NODES]>,
+    code: u32,
+    range: u32,
+    match_byte: u8,
+}
+
+impl MatchedWalkState {
+    fn capture(probs: &[u16], code: u32, range: u32, match_byte: u32) -> Self {
+        let mut row = Box::new([0u16; C2_NODES]);
+        row.copy_from_slice(&probs[..C2_NODES]);
+        Self {
+            probs: row,
+            code,
+            range,
+            match_byte: match_byte as u8,
+        }
+    }
+}
+
+#[cfg(feature = "spec-attr")]
+thread_local! {
+    static INFLIGHT_MATCHED: RefCell<Option<MatchedWalkState>> = const {
+        RefCell::new(None)
+    };
+}
+
+/// Hook at matched-literal walk start: snapshot the frozen row (the full
+/// `0x300` row — the walk reads both node halves) and the range-coder
+/// state, plus the leading-run byte the engine probes at `reps[0]` before
+/// the walk. No-op (optimized out) without the `spec-attr` feature.
+#[inline(always)]
+pub fn matched_begin(probs: &[u16], code: u32, range: u32, match_byte: u32) {
+    #[cfg(feature = "spec-attr")]
+    {
+        INFLIGHT_MATCHED.with(|w| {
+            *w.borrow_mut() = Some(MatchedWalkState::capture(probs, code, range, match_byte));
+        });
+    }
+    #[cfg(not(feature = "spec-attr"))]
+    {
+        let _ = (probs, code, range, match_byte);
+    }
+}
+
+/// Instrument telemetry for the matched lane (read-and-reset, the
+/// [`take_snapshot`] pattern).
+#[derive(Default, Clone, Copy, Debug)]
+pub struct C2Snapshot {
+    pub k_ml: [u64; 9],
+    pub k_stat: [u64; 9],
+    /// Per level: the row-ML guess matched the true bit (index = walk bit 0..7).
+    pub ml_match: [u64; 8],
+    /// Per level: the walk's bit equals the leading-run byte's bit.
+    pub agree: [u64; 8],
+    /// Leading agreement length histogram (index 0..=8; 8 = byte == run byte).
+    pub lead: [u64; 9],
+}
+
+/// Reset the matched-lane counters (and drop any stale in-flight walk):
+/// call before the decode whose matched walks are to be measured; read
+/// after with [`c2_take_snapshot`].
+pub fn c2_reset() {
+    #[cfg(feature = "spec-attr")]
+    INFLIGHT_MATCHED.with(|w| *w.borrow_mut() = None);
+    for c in C2_K_ML
+        .iter()
+        .chain(C2_K_STAT.iter())
+        .chain(C2_ML_MATCH.iter())
+        .chain(C2_AGREE.iter())
+        .chain(C2_LEAD.iter())
+    {
+        c.store(0, Ordering::Relaxed);
+    }
+}
+
+/// Read and reset the matched-lane counters.
+pub fn c2_take_snapshot() -> C2Snapshot {
+    #[cfg(feature = "spec-attr")]
+    INFLIGHT_MATCHED.with(|w| *w.borrow_mut() = None);
+    fn take<const N: usize>(arr: &[AtomicU64; N]) -> [u64; N] {
+        std::array::from_fn(|i| arr[i].swap(0, Ordering::Relaxed))
+    }
+    C2Snapshot {
+        k_ml: take(&C2_K_ML),
+        k_stat: take(&C2_K_STAT),
+        ml_match: take(&C2_ML_MATCH),
+        agree: take(&C2_AGREE),
+        lead: take(&C2_LEAD),
+    }
+}
+
 /// Instrument telemetry: the folded measurement state returned by
 /// [`take_snapshot`] (read-and-reset, the `decode-attr` pattern).
 #[derive(Default, Clone, Copy, Debug)]
@@ -403,10 +544,11 @@ pub fn literal_begin(probs: &[u16], code: u32, range: u32, sub: usize, run_class
 }
 
 /// Hook at literal walk end: fold the walk's models into the counters. A
-/// call with no in-flight walk is a matched (rep-context) literal walk —
-/// counted as such, not replayed (instrument boundary: the matched walk
-/// interlaces the match-byte context into the tree, its hypothesis model is
-/// a separate exercise).
+/// call with no in-flight *normal* walk is a matched (rep-context) literal
+/// walk: counted as such, and replayed against the row state its
+/// [`matched_begin`] snapshot froze when the C2 instrument hooked it (the
+/// condition-2 matched-lane measurement — without that hook, only the
+/// count stands).
 #[inline(always)]
 pub fn literal_end(byte: u8) {
     #[cfg(feature = "spec-attr")]
@@ -416,6 +558,10 @@ pub fn literal_end(byte: u8) {
             Some(walk) => fold(&walk, byte),
             None => {
                 MATCHED_LITERALS.fetch_add(1, Ordering::Relaxed);
+                let matched = INFLIGHT_MATCHED.with(|w| w.borrow_mut().take());
+                if let Some(walk) = matched {
+                    fold_matched(&walk, byte);
+                }
             }
         }
     }
@@ -538,6 +684,96 @@ pub fn replay(w: &WalkState, byte: u8) -> Replay {
     }
 }
 
+/// Full replay of one matched-literal walk: the true bit sequence with
+/// per-step state plus the two model commit depths and per-level flags,
+/// walking the engine's match-biased node chain over the frozen full row
+/// (see the C2 block above for the chain's definition; the state evolution
+/// mirrors `decode_bit` exactly as in [`replay`]).
+#[derive(Clone, Debug)]
+pub struct MatchedReplay {
+    pub steps: [Step; WALK_BITS],
+    /// Model (b) committed depth: first divergence of the row-ML hypothesis.
+    pub k_ml: usize,
+    /// Model (a) committed depth: leading zero bits of the true walk.
+    pub k_stat: usize,
+    /// Per level: the row-ML guess matched the true bit.
+    pub ml_match: [bool; WALK_BITS],
+}
+
+/// Replay one matched walk against the frozen full-row snapshot. The node
+/// chain and the (code, range) evolution mirror `decode_literal`'s matched
+/// branch exactly: `match_byte` shifts a level ahead, `match_bit` is gated
+/// by the still-agreeing `offset`, and the walk falls to the normal-tree
+/// node ids from the first divergent bit on. Each visited node is distinct,
+/// so the frozen row supplies every probability the walk reads (I1).
+pub fn matched_replay(w: &MatchedWalkState, byte: u8) -> MatchedReplay {
+    let mut steps = [Step {
+        code: None,
+        range: 0,
+        bound: 0,
+        prob: 0,
+        node: 1,
+        norm: false,
+    }; WALK_BITS];
+    let mut ml_match = [false; WALK_BITS];
+    let mut k_ml = WALK_BITS;
+    let mut k_stat = WALK_BITS;
+
+    let mut symbol: u32 = 1;
+    let mut offset: u32 = 0x100;
+    let mut match_byte = u32::from(w.match_byte);
+    let mut code = w.code;
+    let mut range = w.range;
+    let mut code_known = true;
+
+    for j in 0..WALK_BITS {
+        let bit = u32::from((byte >> (7 - j)) & 1);
+        let norm = range < TOP_VALUE; // decode_bit's pull/normalize test
+        if norm {
+            range <<= 8; // push_byte's range shift; the byte itself is opaque
+            code_known = false;
+        }
+        match_byte <<= 1;
+        let match_bit = match_byte & offset;
+        let node = (offset + match_bit + symbol) as usize;
+        let prob = w.probs[node];
+        let bound = (range >> 11) * u32::from(prob);
+        let code_in = if code_known { Some(code) } else { None };
+        if code_known && bit == 1 {
+            code -= bound; // decode_bit's `code -= bound & mask(default)`
+        }
+        steps[j] = Step {
+            code: code_in,
+            range,
+            bound,
+            prob,
+            node: node as u16,
+            norm,
+        };
+        // The ML hypothesis is read at the true node while the commit holds.
+        let h: u8 = if prob >= PROB_MID_VALUE { 0 } else { 1 };
+        if h as u32 == bit {
+            ml_match[j] = true;
+        } else if k_ml == WALK_BITS {
+            k_ml = j;
+        }
+        if bit == 1 && k_stat == WALK_BITS {
+            k_stat = j;
+        }
+        // Node advance, offset decay and range update drive the next step
+        // (truth-conditioned; identical to the engine's matched branch).
+        offset &= 0u32.wrapping_sub(bit) ^ !match_bit;
+        symbol = (symbol << 1) | bit;
+        range = if bit == 0 { bound } else { range - bound };
+    }
+    MatchedReplay {
+        steps,
+        k_ml,
+        k_stat,
+        ml_match,
+    }
+}
+
 fn prob_bucket(p: u16) -> usize {
     if p < 256 {
         0
@@ -631,6 +867,31 @@ fn fold(w: &WalkState, byte: u8) {
             }
         }
     });
+}
+
+/// The matched-lane fold (condition 2): replay the walk against its frozen
+/// full-row snapshot and count the row-ML / static commit depths plus the
+/// leading-run agreement profile. Rides the same read-and-reset pattern as
+/// the H81 rows (`c2_reset` per measured body, `c2_take_snapshot` after).
+fn fold_matched(w: &MatchedWalkState, byte: u8) {
+    let r = matched_replay(w, byte);
+    C2_K_ML[r.k_ml].fetch_add(1, Ordering::Relaxed);
+    C2_K_STAT[r.k_stat].fetch_add(1, Ordering::Relaxed);
+    let mb = u32::from(w.match_byte);
+    let mut lead = WALK_BITS;
+    for (j, hit) in r.ml_match.iter().enumerate() {
+        if *hit {
+            C2_ML_MATCH[j].fetch_add(1, Ordering::Relaxed);
+        }
+        let run_bit = (mb >> (7 - j)) & 1;
+        let walk_bit = u32::from((byte >> (7 - j)) & 1);
+        if run_bit == walk_bit {
+            C2_AGREE[j].fetch_add(1, Ordering::Relaxed);
+        } else if lead == WALK_BITS {
+            lead = j;
+        }
+    }
+    C2_LEAD[lead].fetch_add(1, Ordering::Relaxed);
 }
 
 /// Read and reset the folded counters (the `decode-attr` pattern: one
@@ -1082,5 +1343,266 @@ mod tests {
         assert!(snap.k_a[0] >= 1, "0xFF diverges at bit 0");
         assert!(snap.a_match[0] >= 1 && snap.b_match[0] >= 1);
         assert!(snap.class_of[0] >= 2, "both walks ran on the fresh class");
+    }
+
+    /// The matched-lane I1 identity, machine-checked on real range-coder
+    /// streams: matched walks decoded sequentially by the actual
+    /// `RangeDecoder` over the engine's match-biased node chain replay
+    /// identically under the frozen full-row snapshot — same
+    /// (code, range, bound, decision, node) per step, including mid-window
+    /// normalization pulls — and both commit depths agree with independent
+    /// recomputations from the frozen row.
+    #[test]
+    fn matched_replay_reproduces_sequential_decode() {
+        // Script: (frozen full row, run byte, symbol) triples walked the
+        // way the engine walks a matched literal.
+        let mut script: Vec<(Vec<u16>, u8, u8)> = Vec::new();
+        let mut enc = RangeEncoder::new();
+        let mut state: u64 = 0xFEED_FACE_BEEF_F00D;
+        // Encode one walk over the matched chain exactly as the engine
+        // reads it (offset/match_bit evolve on the true symbol bits); the
+        // row adapts on the encode side only — the script stores the frozen
+        // pre-walk values.
+        fn encode_matched_walk(enc: &mut RangeEncoder, row: &mut [u16], run: u8, sym: u8) {
+            let mut symbol: u32 = 1;
+            let mut offset: u32 = 0x100;
+            let mut match_byte = u32::from(run);
+            for j in 0..WALK_BITS {
+                let bit = u32::from((sym >> (7 - j)) & 1);
+                match_byte <<= 1;
+                let match_bit = match_byte & offset;
+                let node = (offset + match_bit + symbol) as usize;
+                enc.encode_bit(&mut row[node], bit);
+                offset &= 0u32.wrapping_sub(bit) ^ !match_bit;
+                symbol = (symbol << 1) | bit;
+            }
+        }
+        for _ in 0..256 {
+            let mut row: Vec<u16> = vec![0; C2_NODES];
+            for slot in row[1..C2_NODES].iter_mut() {
+                *slot = match next(&mut state) % 5 {
+                    0 => u32::from(PROB_MID_VALUE),
+                    1 => 1800, // 0-heavy
+                    2 => 256,  // 1-heavy
+                    3 => 2047, // extreme 0-skew
+                    _ => 1,    // extreme 1-skew
+                } as u16;
+            }
+            let run = next(&mut state) as u8;
+            let sym = match next(&mut state) % 6 {
+                0 => run,  // full-copy walk: agrees through level 7
+                1 => !run, // diverges at bit 0
+                2 => 0xFF, // all-ones: extreme 1-skew territory
+                _ => next(&mut state) as u8,
+            };
+            script.push((row.clone(), run, sym));
+            encode_matched_walk(&mut enc, &mut row, run, sym);
+        }
+        // Deterministic commit-depth guards on top of the random script:
+        // on a mid row every node guesses 0, so an all-zero byte commits
+        // the full walk (k_ml = 8) and a leading-1 byte misses at bit 0
+        // (k_ml = 0) — regardless of the run byte.
+        for (run, sym) in [(0x0Fu8, 0x00u8), (0x0F, 0x80)] {
+            let mut row: Vec<u16> = vec![PROB_MID_VALUE; C2_NODES];
+            script.push((row.clone(), run, sym));
+            encode_matched_walk(&mut enc, &mut row, run, sym);
+        }
+        enc.finish();
+        let stream = enc.take_output();
+
+        // Pass 1: sequential truth, logging the pre-decode_bit state per
+        // bit (the same logging the normal-lane test does).
+        let mut rc = RangeDecoder::new(&stream).unwrap();
+        let mut log: Vec<Vec<(u32, u32, u32, u32)>> = Vec::new(); // (code, range, bit, node)
+        for (row, run, _) in &script {
+            let mut row = row.clone();
+            let mut symbol: u32 = 1;
+            let mut offset: u32 = 0x100;
+            let mut match_byte = u32::from(*run);
+            let mut steps = Vec::new();
+            for _ in 0..8 {
+                let pre = (rc.code(), rc.range());
+                match_byte <<= 1;
+                let match_bit = match_byte & offset;
+                let node = (offset + match_bit + symbol) as usize;
+                let bit = rc.decode_bit(&mut row[node]);
+                symbol = (symbol << 1) | bit;
+                offset &= 0u32.wrapping_sub(bit) ^ !match_bit;
+                steps.push((pre.0, pre.1, bit, node as u32));
+            }
+            log.push(steps);
+        }
+
+        // Pass 2: the frozen replay — the per-walk start state comes from
+        // the sequential pass's pre-bit-0 entry, exactly what the engine's
+        // `matched_begin` hook reads in production.
+        let mut replays = Vec::new();
+        for (i, (row, run, sym)) in script.iter().enumerate() {
+            let (start_code, start_range, _, _) = log[i][0];
+            let walk = MatchedWalkState {
+                probs: {
+                    let mut b = Box::new([0u16; C2_NODES]);
+                    b.copy_from_slice(row);
+                    b
+                },
+                code: start_code,
+                range: start_range,
+                match_byte: *run,
+            };
+            let r = matched_replay(&walk, *sym);
+            assert_eq!(r.k_stat, k_static_expect(*sym));
+            assert_eq!(r.k_ml, matched_k_ml_expect(row, *sym, *run));
+            for (j, s) in r.steps.iter().enumerate() {
+                let (pre_code, pre_range, pre_bit, pre_node) = log[i][j];
+                assert_eq!(
+                    s.node as u32, pre_node,
+                    "matched node chain differs at walk {i} step {j}"
+                );
+                assert_eq!(
+                    s.norm,
+                    pre_range < TOP_VALUE,
+                    "normalization test diverged at walk {i} step {j}"
+                );
+                if s.norm {
+                    assert_eq!(
+                        s.range,
+                        pre_range << 8,
+                        "replayed normalization differs at walk {i} step {j}"
+                    );
+                } else {
+                    assert_eq!(
+                        s.range, pre_range,
+                        "replayed range differs at walk {i} step {j}"
+                    );
+                }
+                assert_eq!(
+                    s.bound,
+                    (s.range >> 11) * u32::from(row[s.node as usize]),
+                    "frozen bound differs at walk {i} step {j}"
+                );
+                assert_eq!(
+                    s.code.is_some(),
+                    !r.steps[..=j].iter().any(|t| t.norm),
+                    "code observability boundary is wrong at walk {i} step {j}"
+                );
+                if let Some(c) = s.code {
+                    assert_eq!(c, pre_code, "replayed code differs at walk {i} step {j}");
+                    assert_eq!(
+                        (c >= s.bound) as u32,
+                        pre_bit,
+                        "replayed decision diverged at walk {i} step {j}"
+                    );
+                }
+            }
+            replays.push(r);
+        }
+        // Fixture-quality guards: the script must exercise a mid-window
+        // normalization pull, full-commit walks, and bit-0 divergence —
+        // plus a walk that stays in the biased lanes the whole way.
+        assert!(
+            replays.iter().any(|r| r.steps.iter().any(|s| s.norm)),
+            "fixture must exercise a mid-window normalization pull"
+        );
+        assert!(replays.iter().any(|r| r.k_ml == WALK_BITS));
+        assert!(replays.iter().any(|r| r.k_ml == 0));
+        assert!(
+            replays
+                .iter()
+                .any(|r| r.steps.iter().all(|s| s.node >= 0x100)),
+            "fixture must include a full-copy walk (biased lanes throughout)"
+        );
+    }
+
+    /// Independent recomputes for the matched test above.
+    fn matched_k_ml_expect(row: &[u16], sym: u8, run: u8) -> usize {
+        let mut symbol: u32 = 1;
+        let mut offset: u32 = 0x100;
+        let mut match_byte = u32::from(run);
+        for j in 0..WALK_BITS {
+            let bit = u32::from((sym >> (7 - j)) & 1);
+            match_byte <<= 1;
+            let match_bit = match_byte & offset;
+            let node = (offset + match_bit + symbol) as usize;
+            if usize::from(row[node] < PROB_MID_VALUE) != bit as usize {
+                return j;
+            }
+            offset &= 0u32.wrapping_sub(bit) ^ !match_bit;
+            symbol = (symbol << 1) | bit;
+        }
+        WALK_BITS
+    }
+
+    /// The match-biased chain's shape on a mid row: while the walk's bits
+    /// agree with the run byte it reads the biased slots
+    /// `0x100 + 0x100·m_j + symbol_j`, at the first divergent bit it still
+    /// reads the biased slot for that bit, and from the next level on it
+    /// falls onto the normal-tree node ids (`symbol_j`, all below 0x100).
+    #[test]
+    fn matched_chain_walks_the_run_then_falls_to_the_normal_tree() {
+        let row = [PROB_MID_VALUE; C2_NODES];
+        // run 0x3F (0,0,1,1,1,1,1,1), byte 0x30 (0,0,1,1,0,0,0,0):
+        // agrees on levels 0..3, diverges at level 4, and levels 5..7 run
+        // on the normal tree.
+        let walk = MatchedWalkState {
+            probs: Box::new(row),
+            // A mid row halves range per bit, so (code, range) = (MAX, MAX)
+            // keeps `code >= range` (hence every 1-bit subtraction valid)
+            // on any bit sequence — the synthetic-state consistency the
+            // real coder always provides.
+            code: u32::MAX,
+            range: u32::MAX,
+            match_byte: 0x3F,
+        };
+        let r = matched_replay(&walk, 0x30);
+        let nodes: Vec<u16> = r.steps.iter().map(|s| s.node).collect();
+        assert_eq!(
+            nodes,
+            vec![0x101, 0x102, 0x204, 0x209, 0x213, 0x026, 0x04C, 0x098],
+            "levels 5..7 must sit on the normal tree (offset decayed)"
+        );
+        // Mid row: every node guesses 0; the first 1-bit (level 2) ends the
+        // commit on both models.
+        assert_eq!(r.k_ml, 2);
+        assert_eq!(r.k_stat, 2);
+        assert!(r.ml_match[0] && r.ml_match[1] && !r.ml_match[2]);
+    }
+
+    /// The matched-lane counters fold per walk and reset; a matched walk
+    /// with the C2 hook folds into the c2 histograms AND still counts in
+    /// `MATCHED_LITERALS` (the engine's walk-count gate stays exact); a
+    /// matched walk without the hook only counts. Lower bounds only: the
+    /// counters are process-global and fold under parallel engine-decode
+    /// tests with the feature on (the `spec_depth` single-process run
+    /// asserts the exact identity).
+    #[test]
+    fn c2_counters_fold_count_and_reset() {
+        let row = [PROB_MID_VALUE; C2_NODES];
+        c2_reset();
+        // With the hook: folds into the histograms (level 4 disagreement
+        // for 0x3F/0x30) and counts as a matched literal. The (MAX, MAX)
+        // state keeps the synthetic walk arithmetically consistent.
+        matched_begin(&row, u32::MAX, u32::MAX, 0x3F);
+        literal_end(0x30);
+        // Without the hook: counted only.
+        literal_end(0x30);
+        let snap_before = take_snapshot();
+        let c2 = c2_take_snapshot();
+        let folded: u64 = c2.k_ml.iter().sum();
+        assert!(folded >= 1, "the hooked walk must fold");
+        assert!(
+            folded < snap_before.matched_literals,
+            "the unhooked walk counts without folding"
+        );
+        assert!(c2.k_ml[2] >= 1, "0x30 on a mid row commits 2 bits");
+        assert!(
+            c2.k_stat[2] >= 1,
+            "same leading zeros under the static model"
+        );
+        assert!(c2.lead[4] >= 1, "0x30 leaves the biased lanes at level 4");
+        // Reset zeroes the histograms.
+        c2_reset();
+        let empty = c2_take_snapshot();
+        assert_eq!(empty.k_ml.iter().sum::<u64>(), 0);
+        assert_eq!(empty.lead.iter().sum::<u64>(), 0);
     }
 }

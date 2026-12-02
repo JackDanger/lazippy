@@ -298,6 +298,11 @@ impl Engine {
             attr::bump(attr::SLOT_LIT_NORMAL, 8);
         } else {
             let mut match_byte = dict.get_byte(reps0 as usize) as u32;
+            // Spec-redesign condition-2 instrument (no-op without
+            // `spec-attr`): snapshot the frozen full row + rc state + the
+            // leading-run byte this walk's lanes are biased against; the
+            // same `literal_end` below folds the matched replay.
+            spec_attr::matched_begin(probs, rc.code(), rc.range(), match_byte);
             let mut offset: u32 = 0x100;
             while symbol < 0x100 {
                 match_byte <<= 1;
