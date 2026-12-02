@@ -43,10 +43,22 @@
 //! feeds the compare — so a verify-then-commit protocol catches the first
 //! hypothesis error exactly at the first mispriced bit, never before,
 //! never after.
+//!
+//! Reopening condition 1 of receipt #10 additionally names a hypothesis
+//! *class* to be measured: probability tables arranged position-major and
+//! keyed by the walk's sub-row plus a prev-byte run pattern — under which a
+//! literal's probability row could be frozen for a run of consecutive bits.
+//! The `H81` block below measures that class on the same instrument
+//! principles: the frozen row is read (replay-identical verify, I1 — the
+//! probability-blind forms are receipted dead at 20.6% corruption), the
+//! hypothetical rows are adapted with the production update equations over
+//! the walk stream the production engine actually exercises, and the
+//! committed depth per walk is the same leading ML-agreement measure as
+//! model (b), read from the hypothetical row. Measurement only: nothing
+//! here feeds production decode.
 
 #![allow(dead_code)]
 
-#[cfg(feature = "spec-attr")]
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -89,6 +101,207 @@ static NORMAL_LITERALS: AtomicU64 = AtomicU64::new(0);
 static MATCHED_LITERALS: AtomicU64 = AtomicU64::new(0);
 static NORM_WINDOWS: AtomicU64 = AtomicU64::new(0);
 static NORM_STEPS: AtomicU64 = AtomicU64::new(0);
+
+// ── H81: reopening condition 1's hypothesis class, measured ──────────────────
+//
+// Receipt #10 §8 (condition 1) names a hypothesis *class*: probability
+// tables arranged position-major and keyed by the walk's sub-row plus a
+// prev-byte run pattern — under which a literal's probability row could be
+// frozen for a run of consecutive bits with commit depth E[K] ≥ ~4. Two
+// arrangements of the class are replayed per normal walk, on the
+// instrument's existing principles:
+//
+// - **H-A, the hypothesis model** (the class with minimal keys): the row
+//   slot for walk level `j` is keyed by `(position bucket, prev-byte run
+//   class)` — 8 × 5 slots, no sub-row.
+// - **H-B, the condition-1 exact spec** ("position-majored tables keyed by
+//   the sub-row + a prev-byte run pattern"): the row slot for walk level
+//   `j` is keyed by `(position bucket, sub-row, prev-byte run class)` —
+//   8 × 8 × 5 slots.
+//
+// The verify premise is the receipted one — the frozen row is read
+// (replay-identical verify, I1; the probability-blind forms stay out,
+// receipted dead at 20.6% step corruption) — and the measurement is what
+// the named class would commit: per walk, K = the length of the leading
+// run where the frozen row's maximum-likelihood path agrees with the true
+// bits, the same commit-depth measure as model (b). The hypothetical rows
+// adapt with the production update equations as the walk stream passes:
+// the walk's visited slots are level-distinct (one per walk bit), each
+// adapted exactly once with the true bit, so a slot never updates mid-walk
+// and the I1 identity (frozen replay ≡ sequential) carries over to the
+// gathered position-major row.
+//
+// Boundaries, stated honestly: this is a replay experiment over the
+// production walk stream, not an alternative format — the parse (hence
+// which bytes walk as literals, and in what order/contexts) is the
+// production encoder's, and the hypothetical arrangement is simulated on
+// the stream it produced. Matched-literal walks are excluded from both
+// measurement and adaptation (the instrument's receipted boundary; their
+// hypothesis model is reopening condition 2, a separate exercise).
+
+/// The prev-byte run classes: the length of the trailing run of equal
+/// bytes ending at the walk's previous byte, classes 1, 2, 3, 4, ≥5.
+const H81_RUN_CLASSES: usize = 5;
+/// The walk levels: the position buckets.
+const H81_LEVELS: usize = WALK_BITS;
+/// The production literal sub-coders at the receipted props (`lc = 3`,
+/// `lp = 0`): the sub-row key is `prev_byte >> 5` (engine.rs
+/// `decode_literal`). Larger-`lc` layouts clamp into these rows.
+const H81_SUB_ROWS: usize = 8;
+
+// H81 commit-length histograms (index = committed bits 0..=8), per model.
+static H81_K_A: [AtomicU64; 9] = [const { AtomicU64::new(0) }; 9];
+static H81_K_B: [AtomicU64; 9] = [const { AtomicU64::new(0) }; 9];
+// H81 per-level ML-match rows (index = walk bit 0..7), per model.
+static H81_A_MATCH: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
+static H81_B_MATCH: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
+// H81 run-class occupancy over the measured walks (index = class 0..=4).
+static H81_CLASS: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+
+/// The hypothetical rows, one gathered row per arrangement; every slot
+/// starts at the band mid (the production `PROB_INIT` value).
+struct H81Tables {
+    /// H-A: `[level][run class]`.
+    keyed: [[u16; H81_RUN_CLASSES]; H81_LEVELS],
+    /// H-B: `[level][sub-row][run class]`.
+    spec: [[[u16; H81_RUN_CLASSES]; H81_SUB_ROWS]; H81_LEVELS],
+}
+
+thread_local! {
+    static H81: RefCell<H81Tables> = const {
+        RefCell::new(H81Tables {
+            keyed: [[PROB_MID_VALUE; H81_RUN_CLASSES]; H81_LEVELS],
+            spec: [[[PROB_MID_VALUE; H81_RUN_CLASSES]; H81_SUB_ROWS]; H81_LEVELS],
+        })
+    };
+}
+
+/// The prev-byte run class for the H81 row keys: the length of the
+/// trailing run of equal bytes ending at the walk's previous byte, capped
+/// at 5 (so the class index is `run - 1` in `0..=4`). Reads the decoded
+/// stream's tail — the previous byte and every byte before it that equals
+/// it — which is the byte-identity context the run-pattern key carries
+/// beyond the sub-row's top-lc bits. A stream-start walk (no previous
+/// byte) counts as class 0, the same bucket as a non-repeating prev byte.
+#[inline(always)]
+pub fn run_class_of(stream: &[u8]) -> u8 {
+    let n = stream.len();
+    if n == 0 {
+        return 0;
+    }
+    let last = stream[n - 1];
+    let mut run = 1usize;
+    let mut i = n - 1;
+    while i > 0 && run < H81_RUN_CLASSES && stream[i - 1] == last {
+        run += 1;
+        i -= 1;
+    }
+    (run - 1) as u8
+}
+
+/// The production probability-update equations on a single slot: the LZMA
+/// SDK's shift-5 rule exactly as `RangeDecoder::decode_bit` applies it
+/// (`p += (2048 - p) >> 5` for a 0-bit, `p -= p >> 5` for a 1-bit);
+/// asserted against the live coder in the tests.
+#[inline(always)]
+fn h81_adapt(prob: u16, bit: u8) -> u16 {
+    let p = u32::from(prob);
+    if bit == 0 {
+        (p + ((MODEL_TOTAL - p) >> 5)) as u16
+    } else {
+        (p - (p >> 5)) as u16
+    }
+}
+
+/// One walk against the H81 rows: measure both arrangements' commit
+/// lengths (first ML disagreement with the true bit sequence) and adapt
+/// the visited slots with the true bits — one slot per walk bit, once per
+/// visit, so the frozen-row property holds for the walk's own replay.
+/// Unconditional (as the counters are): `fold` calls it with the feature
+/// on; without the feature it is dead code (`allow(dead_code)` at the top
+/// of this module) and the H81 readers are the feature-gated example.
+fn h81_walk(
+    tables: &mut H81Tables,
+    byte: u8,
+    sub: usize,
+    class: usize,
+) -> (usize, usize, [bool; WALK_BITS], [bool; WALK_BITS]) {
+    let mut k_a = WALK_BITS;
+    let mut k_b = WALK_BITS;
+    let mut a_match = [false; WALK_BITS];
+    let mut b_match = [false; WALK_BITS];
+    for j in 0..H81_LEVELS {
+        let bit = (byte >> (7 - j)) & 1;
+
+        // H-A: the hypothesis model's slot.
+        let p_a = tables.keyed[j][class];
+        let hit_a = (p_a >= PROB_MID_VALUE) == (bit == 0);
+        a_match[j] = hit_a;
+        if !hit_a && k_a == WALK_BITS {
+            k_a = j;
+        }
+        tables.keyed[j][class] = h81_adapt(p_a, bit);
+
+        // H-B: the exact spec's slot.
+        let p_b = tables.spec[j][sub][class];
+        let hit_b = (p_b >= PROB_MID_VALUE) == (bit == 0);
+        b_match[j] = hit_b;
+        if !hit_b && k_b == WALK_BITS {
+            k_b = j;
+        }
+        tables.spec[j][sub][class] = h81_adapt(p_b, bit);
+    }
+    (k_a, k_b, a_match, b_match)
+}
+
+/// H81 measurement state (read-and-reset, the [`take_snapshot`] pattern).
+#[derive(Default, Clone, Copy, Debug)]
+pub struct H81Snapshot {
+    pub k_a: [u64; 9],
+    pub k_b: [u64; 9],
+    pub a_match: [u64; 8],
+    pub b_match: [u64; 8],
+    /// Run-class occupancy over the measured walks (index = class 0..=4).
+    pub class_of: [u64; 5],
+}
+
+/// Reset the hypothetical rows and counters: the rows re-adapt from the
+/// band mid exactly once per measured body. Call before the decode whose
+/// walks are to be measured; read after with [`h81_take_snapshot`].
+pub fn h81_reset() {
+    H81.with(|t| {
+        let mut t = t.borrow_mut();
+        for row in t.keyed.iter_mut() {
+            row.fill(PROB_MID_VALUE);
+        }
+        for row in t.spec.iter_mut().flatten() {
+            row.fill(PROB_MID_VALUE);
+        }
+    });
+    for c in H81_K_A
+        .iter()
+        .chain(H81_K_B.iter())
+        .chain(H81_A_MATCH.iter())
+        .chain(H81_B_MATCH.iter())
+        .chain(H81_CLASS.iter())
+    {
+        c.store(0, Ordering::Relaxed);
+    }
+}
+
+/// Read and reset the H81 counters.
+pub fn h81_take_snapshot() -> H81Snapshot {
+    fn take<const N: usize>(arr: &[AtomicU64; N]) -> [u64; N] {
+        std::array::from_fn(|i| arr[i].swap(0, Ordering::Relaxed))
+    }
+    H81Snapshot {
+        k_a: take(&H81_K_A),
+        k_b: take(&H81_K_B),
+        a_match: take(&H81_A_MATCH),
+        b_match: take(&H81_B_MATCH),
+        class_of: take(&H81_CLASS),
+    }
+}
 
 /// Instrument telemetry: the folded measurement state returned by
 /// [`take_snapshot`] (read-and-reset, the `decode-attr` pattern).
@@ -138,16 +351,24 @@ pub struct WalkState {
     probs: Box<[u16; NODES]>,
     code: u32,
     range: u32,
+    /// The walk's sub-row key (engine `decode_literal`'s sub-coder index)
+    /// and prev-byte run class — the H81 row keys' key fields, clamped
+    /// into the H81 rows' dimensions (the receipted props keep both keys
+    /// exact: 8 sub-rows at lc=3, 5 run classes).
+    sub: usize,
+    run: usize,
 }
 
 impl WalkState {
-    fn capture(probs: &[u16], code: u32, range: u32) -> Self {
+    fn capture(probs: &[u16], code: u32, range: u32, sub: usize, run: usize) -> Self {
         let mut row = Box::new([0u16; NODES]);
         row[1..NODES].copy_from_slice(&probs[1..NODES]);
         Self {
             probs: row,
             code,
             range,
+            sub: sub.min(H81_SUB_ROWS - 1),
+            run: run.min(H81_RUN_CLASSES - 1),
         }
     }
 }
@@ -158,18 +379,26 @@ thread_local! {
 }
 
 /// Hook at normal-literal walk start: snapshot the frozen row and the
-/// range-coder state. No-op (optimized out) without the `spec-attr` feature.
+/// range-coder state, plus the H81 row keys (the sub-coder index and the
+/// prev-byte run class of the walk about to run — both already computed
+/// by the caller). No-op (optimized out) without the `spec-attr` feature.
 #[inline(always)]
-pub fn literal_begin(probs: &[u16], code: u32, range: u32) {
+pub fn literal_begin(probs: &[u16], code: u32, range: u32, sub: usize, run_class: u8) {
     #[cfg(feature = "spec-attr")]
     {
         INFLIGHT.with(|w| {
-            *w.borrow_mut() = Some(WalkState::capture(probs, code, range));
+            *w.borrow_mut() = Some(WalkState::capture(
+                probs,
+                code,
+                range,
+                sub,
+                usize::from(run_class),
+            ));
         });
     }
     #[cfg(not(feature = "spec-attr"))]
     {
-        let _ = (probs, code, range);
+        let _ = (probs, code, range, sub, run_class);
     }
 }
 
@@ -382,6 +611,26 @@ fn fold(w: &WalkState, byte: u8) {
     if pulled {
         NORM_WINDOWS.fetch_add(1, Ordering::Relaxed);
     }
+
+    // H81: the position-majored hypothesis-class rows ride every normal
+    // walk (state reset per measured member via `h81_reset`, read via
+    // `h81_take_snapshot` — the same read-and-reset pattern).
+    H81.with(|t| {
+        let (k_a, k_b, a_match, b_match) = h81_walk(&mut t.borrow_mut(), byte, w.sub, w.run);
+        H81_K_A[k_a].fetch_add(1, Ordering::Relaxed);
+        H81_K_B[k_b].fetch_add(1, Ordering::Relaxed);
+        H81_CLASS[w.run].fetch_add(1, Ordering::Relaxed);
+        for (j, hit) in a_match.iter().enumerate() {
+            if *hit {
+                H81_A_MATCH[j].fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        for (j, hit) in b_match.iter().enumerate() {
+            if *hit {
+                H81_B_MATCH[j].fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    });
 }
 
 /// Read and reset the folded counters (the `decode-attr` pattern: one
@@ -505,6 +754,8 @@ mod tests {
                 },
                 code: start_code,
                 range: start_range,
+                sub: 0,
+                run: 0,
             };
             let r = replay(&walk, *sym);
             assert_eq!(r.k_static, k_static_expect(*sym));
@@ -595,6 +846,8 @@ mod tests {
             probs: Box::new(row),
             code: 0,
             range: u32::MAX,
+            sub: 0,
+            run: 0,
         };
 
         let r = replay(&walk, 0x00);
@@ -621,6 +874,8 @@ mod tests {
             probs: Box::new(row),
             code: 0,
             range: u32::MAX,
+            sub: 0,
+            run: 0,
         };
         let r = replay(&walk, 0x00);
         assert_eq!(r.k_ml, 1);
@@ -641,6 +896,8 @@ mod tests {
             probs: Box::new(row),
             code: 0,
             range: u32::MAX,
+            sub: 0,
+            run: 0,
         };
         let r = replay(&walk, 0x00);
         assert_eq!(r.k_ml, 0, "the row's 1-guess misses the true 0 at bit 0");
@@ -662,9 +919,9 @@ mod tests {
         // Arithmetically consistent synthetic walks: an all-zero byte on
         // code 0, and an all-ones byte on code u32::MAX (bound <= code
         // holds at every mid-row node both ways).
-        literal_begin(&row, 0, u32::MAX);
+        literal_begin(&row, 0, u32::MAX, 0, 0);
         literal_end(0x00);
-        literal_begin(&row, u32::MAX, u32::MAX);
+        literal_begin(&row, u32::MAX, u32::MAX, 0, 0);
         literal_end(0xFF);
         literal_end(0x00); // no in-flight: a matched walk
         let snap = take_snapshot();
@@ -674,5 +931,156 @@ mod tests {
         assert!(snap.matched_literals >= 1);
         assert!(snap.k_static[8] >= 1, "0x00 commits all 8 bits");
         assert!(snap.k_static[0] >= 1, "0xFF diverges at bit 0");
+    }
+
+    /// The H81 rows adapt with the production update equations, asserted
+    /// against the live coder: decode each bit through a real
+    /// `RangeDecoder` (over the same initial values the encoder used) and
+    /// require the resulting slot to equal `h81_adapt` on the pre-step
+    /// value.
+    #[test]
+    fn h81_adaptation_matches_the_live_coder() {
+        // Script: a random row that starts every walk fresh + random bit
+        // sequences, encoded and decoded on the same initial values.
+        let mut state: u64 = 0xBEAD_DEED_CAFE_F00D;
+        let start = {
+            let mut row = [0u16; NODES];
+            for slot in row[1..NODES].iter_mut() {
+                *slot = match next(&mut state) % 7 {
+                    0 => PROB_MID_VALUE,
+                    1 => 1800, // 0-heavy
+                    2 => 256,  // 1-heavy
+                    3 => 2047, // extreme 0-skew
+                    4 => 1,    // extreme 1-skew
+                    5 | 6 => (next(&mut state) % 2048) as u16,
+                    _ => unreachable!(),
+                };
+            }
+            row
+        };
+
+        // Pass 1: eight 8-bit walks (each resetting to node 1, a literal
+        // walk's shape) encoded through the scripted row; the encoder-side
+        // row adapts on every `encode_bit`.
+        let mut row = start;
+        let mut enc = RangeEncoder::new();
+        let mut bits: Vec<u32> = Vec::new();
+        let mut node = 1usize;
+        for _ in 0..64 {
+            let bit = next(&mut state) & 1;
+            bits.push(bit);
+            enc.encode_bit(&mut row[node], bit);
+            node = (node << 1) | bit as usize;
+            if node >= NODES {
+                node = 1;
+            }
+        }
+        enc.finish();
+        let stream = enc.take_output();
+
+        // Pass 2: decode the same walks through a fresh range coder over
+        // the same initial row values and check the adaptation identity.
+        let mut rc = RangeDecoder::new(&stream).unwrap();
+        row.copy_from_slice(&start);
+        let mut node = 1usize;
+        for (j, expected) in bits.iter().enumerate() {
+            let pre = row[node];
+            let bit = rc.decode_bit(&mut row[node]);
+            assert_eq!(bit, *expected, "decoded bit differs at step {j}");
+            assert_eq!(
+                row[node],
+                h81_adapt(pre, bit as u8),
+                "H81 adaptation differs from decode_bit's update at step {j}"
+            );
+            node = (node << 1) | bit as usize;
+            if node >= NODES {
+                node = 1;
+            }
+        }
+    }
+
+    /// The run class counts the trailing run of equal bytes, capped at
+    /// the ≥5 bucket (indices `0..=4`).
+    #[test]
+    fn run_class_counts_the_trailing_equal_run() {
+        assert_eq!(run_class_of(&[]), 0, "stream start: no previous byte");
+        assert_eq!(run_class_of(b"A"), 0);
+        assert_eq!(run_class_of(b"Ax"), 0, "fresh prev byte");
+        assert_eq!(run_class_of(b"Axy"), 0);
+        assert_eq!(
+            run_class_of(b"ABAB"),
+            0,
+            "prev byte fresh (differs from its predecessor)"
+        );
+        assert_eq!(run_class_of(b"xyy"), 1, "one pair");
+        assert_eq!(run_class_of(b"xyyy"), 2, "triple");
+        assert_eq!(run_class_of(b"xyyyy"), 3, "quad");
+        assert_eq!(run_class_of(b"xyyyyy"), 4, "≥5 bucket");
+        assert_eq!(run_class_of(b"xxxxxxxxx"), 4, "capped at ≥5");
+    }
+
+    /// Per-walk freeze behavior: a mid row guesses 0 everywhere; the
+    /// visited slots adapt with the true bits; a next walk's frozen-row
+    /// ML guess follows the adapted values; and H-B's exact-spec keys
+    /// separate across sub-rows while H-A shares them.
+    #[test]
+    fn h81_walk_freezes_then_adapts_the_row_slots() {
+        let fresh = || H81Tables {
+            keyed: [[PROB_MID_VALUE; H81_RUN_CLASSES]; H81_LEVELS],
+            spec: [[[PROB_MID_VALUE; H81_RUN_CLASSES]; H81_SUB_ROWS]; H81_LEVELS],
+        };
+
+        // A mid row guesses 0 everywhere: an all-zero byte commits the
+        // full walk on both arrangements, every level ML-matched.
+        let mut tables = fresh();
+        let (k_a, k_b, a_hit, b_hit) = h81_walk(&mut tables, 0x00, 0, 0);
+        assert_eq!((k_a, k_b), (WALK_BITS, WALK_BITS));
+        assert!(a_hit.iter().all(|h| *h) && b_hit.iter().all(|h| *h));
+
+        // The 0-bits adapt the slots upward (still at or past the mid);
+        // the first 1-bit is the then-standing divergence.
+        let (k_a, k_b, a_hit, b_hit) = h81_walk(&mut tables, 0xFF, 0, 0);
+        assert_eq!((k_a, k_b), (0, 0));
+        assert!(!a_hit[0] && !b_hit[0]);
+
+        // Those 1-bits pulled every slot under the mid: the all-zero walk
+        // now diverges at bit 0 — the frozen-row guess flipped with the
+        // adapted values, so the freeze is per-walk (the row is re-read
+        // at every walk start).
+        let (k_a, k_b, _, _) = h81_walk(&mut tables, 0x00, 0, 0);
+        assert_eq!((k_a, k_b), (0, 0), "adaptation flipped the ML guess");
+
+        // Sub-row key independence (H-B's exact spec): three 1-bit walks
+        // on sub 0 pull its slots; sub 1's untouched mid row still
+        // commits an all-zero walk — while H-A's shared slots flipped.
+        let mut tables = fresh();
+        for _ in 0..3 {
+            h81_walk(&mut tables, 0xFF, 0, 0);
+        }
+        let (k_a, k_b, _, _) = h81_walk(&mut tables, 0x00, 1, 0);
+        assert_eq!(k_a, 0, "H-A shares the slot across sub-rows");
+        assert_eq!(k_b, WALK_BITS, "H-B keeps sub 1's own frozen row");
+    }
+
+    /// The H81 counters fold per walk and reset. Lower-bound assertions
+    /// only: the counters are process-global (the `decode-attr` pattern)
+    /// and fold under parallel engine-decode tests with the feature on —
+    /// exact equality is the `spec_depth` single-process run's, as with
+    /// the model-(a)/(b) slots.
+    #[test]
+    fn h81_counters_fold_and_reset() {
+        let row = [PROB_MID_VALUE; NODES];
+        h81_reset();
+        literal_begin(&row, 0, u32::MAX, 0, 0);
+        literal_end(0x00);
+        literal_begin(&row, u32::MAX, u32::MAX, 0, 0);
+        literal_end(0xFF);
+        let snap = h81_take_snapshot();
+        assert!(snap.k_a.iter().sum::<u64>() >= 2);
+        assert!(snap.k_b.iter().sum::<u64>() >= 2);
+        assert!(snap.k_a[8] >= 1, "0x00 commits all 8 bits on a mid row");
+        assert!(snap.k_a[0] >= 1, "0xFF diverges at bit 0");
+        assert!(snap.a_match[0] >= 1 && snap.b_match[0] >= 1);
+        assert!(snap.class_of[0] >= 2, "both walks ran on the fresh class");
     }
 }

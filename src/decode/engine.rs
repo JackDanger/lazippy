@@ -281,8 +281,17 @@ impl Engine {
         if in_literal_state {
             // Spec-redesign family instrument (no-op without `spec-attr`):
             // snapshot the frozen row + rc state; the walk's truth is folded
-            // by the matching `literal_end` below.
-            spec_attr::literal_begin(probs, rc.code(), rc.range());
+            // by the matching `literal_end` below. The last two arguments
+            // are the H81 row keys for the reopening-condition-1 class
+            // measurement: the walk's already-computed sub-coder index and
+            // the prev-byte run class off the decoded stream's tail.
+            spec_attr::literal_begin(
+                probs,
+                rc.code(),
+                rc.range(),
+                sub,
+                spec_attr::run_class_of(out),
+            );
             while symbol < 0x100 {
                 symbol = (symbol << 1) | rc.decode_bit(&mut probs[symbol as usize]);
             }

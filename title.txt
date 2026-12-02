@@ -1,1 +1,1 @@
-study(decode): speculative multi-bit decode — legality, measured depth, recorded NO-GO
+study(decode): closing receipt for decode-redesign reopening condition 1 — position-majored run-keyed freeze rows measured, NO-GO (E[K] = 2.07/2.06 vs required ≥ ~4)
