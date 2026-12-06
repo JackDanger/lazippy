@@ -6,6 +6,10 @@
 //!
 //! Run with:
 //!   cargo run --release --example decode_attr --features decode-attr
+//!
+//! With a path argument (`-- <file.lzma>`) it attributes that classic
+//! `.lzma` stream instead of the bench sample (the census members' class
+//! weights).
 
 fn compress_sample() -> (Vec<u8>, Vec<u8>, u64, Vec<u8>) {
     let mut state: u64 = 0x1234_5678_9ABC_DEF0;
@@ -33,6 +37,17 @@ fn compress_sample() -> (Vec<u8>, Vec<u8>, u64, Vec<u8>) {
 }
 
 fn main() {
+    if let Some(path) = std::env::args().nth(1) {
+        let stream = std::fs::read(&path).expect("read .lzma stream");
+        let out = lazippy::decode::decode(&stream).expect("native decode");
+        eprintln!(
+            "{path}: {} output bytes, packed {} bytes",
+            out.len(),
+            stream.len()
+        );
+        lazippy::decode::attr::report(out.len() as u64);
+        return;
+    }
     let (props, packed, uncomp, sample) = compress_sample();
 
     let out = lazippy::decode::decode_7z(&packed, &props, uncomp).expect("native decode");
