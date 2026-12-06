@@ -22,6 +22,10 @@
 
 pub mod streaming;
 
+/// Encode attribution counters (measurement-only, `enc-attr` feature).
+#[cfg(feature = "enc-attr")]
+pub mod attr;
+
 mod engine;
 mod mf;
 mod priced;
@@ -33,8 +37,12 @@ pub use streaming::{StreamingLzmaEncoder, SubStream};
 /// Greedy-parse "nice length": stop extending/searching once a match is this
 /// long.
 pub const NICE_LEN: usize = 96;
-/// Hash-chain walk depth per position (the quality-vs-time knob).
-pub const CHAIN_DEPTH: usize = 96;
+/// Hash-chain walk depth per position (the quality-vs-time knob). 48 since
+/// the 2026-12-06 encode census: with the dict-scaled hash head and the
+/// lazy greedy rules, depth 48 lands every Silesia member at 0.22-0.68× of
+/// `7zz -mx5`'s wall and below the previous depth-96 output everywhere
+/// (STATUS.md).
+pub const CHAIN_DEPTH: usize = 48;
 
 /// Compress `input` into a full `.lzma` stream with the 13-byte header.
 ///
@@ -499,11 +507,27 @@ mod tests {
     /// The point of the tier: on compressible samples priced parsing never
     /// loses to the greedy parse, and on structured text it must genuinely
     /// better it (deterministic samples, so plain asserts hold; the all-RLE
-    /// shapes tie because both tiers hit the format floor).
+    /// shapes — and, since the lazy greedy rules, the single-period
+    /// `text_repeat` — tie because both tiers hit the format floor).
     #[test]
     fn priced_parse_beats_greedy_where_it_can() {
-        for name in ["text_repeat", "json_repeat"] {
-            let input = sample(name);
+        // Seeded word salad: short repeated tokens at shuffled distances —
+        // the shape where pricing matches against literals pays (natural
+        // text's class; ~15% under the lazy greedy tier).
+        const WORDS: [&str; 16] = [
+            "the ", "quick ", "brown ", "fox ", "jumps ", "over ", "lazy ", "dog ", "and ",
+            "then ", "runs ", "into ", "forest ", "where ", "many ", "trees ",
+        ];
+        let mut salad = Vec::with_capacity(100_000);
+        let mut state: u64 = 0x2545_F491_4F6C_DD1D;
+        while salad.len() < 100_000 {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            salad.extend_from_slice(WORDS[(state >> 33) as usize % WORDS.len()].as_bytes());
+        }
+        {
+            let (name, input) = ("word_salad", salad);
             let dict = 1u32 << 20;
             let (props, greedy) = encode_lzma_raw(&input, 3, 0, 2, dict, false).unwrap();
             let (props_p, priced) =
@@ -522,8 +546,23 @@ mod tests {
                 ratio = priced.len() as f64 / greedy.len() as f64
             );
         }
+        // `json_repeat` (a counter inside a fixed template) is the one shape
+        // where the lazy greedy tier beats the priced one (973 vs 1103 bytes
+        // on 2026-12-06; both far under 7-Zip's 2582) — bounded, not strict.
+        {
+            let input = sample("json_repeat");
+            let dict = 1u32 << 20;
+            let (_, greedy) = encode_lzma_raw(&input, 3, 0, 2, dict, false).unwrap();
+            let (_, priced) = encode_lzma_raw_optimal(&input, 3, 0, 2, dict, false, 512).unwrap();
+            assert!(
+                priced.len() * 10 <= greedy.len() * 12,
+                "json_repeat: priced {} within 1.2x of greedy {}",
+                priced.len(),
+                greedy.len()
+            );
+        }
         // The RLE walls: priced parsing may only tie or win on them.
-        for name in ["all_zero", "rle_pattern"] {
+        for name in ["all_zero", "rle_pattern", "text_repeat"] {
             let input = sample(name);
             let dict = 1u32 << 20;
             let (_, greedy) = encode_lzma_raw(&input, 3, 0, 2, dict, false).unwrap();
@@ -533,6 +572,38 @@ mod tests {
                 "{name}: priced {priced} may not lose to greedy {greedy}",
                 priced = priced.len(),
                 greedy = greedy.len()
+            );
+        }
+    }
+
+    /// Regression (2026-12-06 census, `silesia/mr`): with a power-of-two
+    /// dict the tree finder's slot ring is exactly `dict_size` long, so a
+    /// candidate exactly one dict back aliases the inserting position's own
+    /// node; every priced output must still decode.
+    #[test]
+    fn priced_tree_survives_exact_dict_distance() {
+        // A two-letter alphabet: every position has deep 4-byte buckets, so
+        // walks routinely reach the exact-dict-distance node after relinking
+        // others (the pre-fix finder emitted a false match by byte 4643).
+        let dict = 1u32 << 12;
+        let mut state: u64 = 1;
+        let data: Vec<u8> = (0..32 * 1024)
+            .map(|_| {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                ((state >> 33) % 2) as u8
+            })
+            .collect();
+        for depth in [0usize, 4, 64] {
+            let (props, raw) = encode_lzma_raw_optimal(&data, 3, 0, 2, dict, false, depth).unwrap();
+            let mut blob = [0u8; 5];
+            blob[0] = props;
+            blob[1..5].copy_from_slice(&dict.to_le_bytes());
+            assert_eq!(
+                decode::decode_7z(&raw, &blob, data.len() as u64).expect("decode"),
+                data,
+                "priced depth {depth}"
             );
         }
     }

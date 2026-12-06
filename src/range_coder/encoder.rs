@@ -174,6 +174,8 @@ impl RangeEncoder {
     /// byte so a pending carry can be added to already-written bytes.
     #[inline(always)]
     fn shift_low(&mut self) {
+        #[cfg(feature = "enc-attr")]
+        crate::enc::attr::bump(&crate::enc::attr::SHIFT_LOW, 1);
         let low_hi = (self.low >> 32) as u32;
         if low_hi != 0 || self.low < 0xFF00_0000 {
             let mut temp = self.cache;
@@ -194,6 +196,8 @@ impl RangeEncoder {
     /// Encode one bit through the given probability slot.
     #[inline(always)]
     pub fn encode_bit(&mut self, prob: &mut u16, bit: u32) {
+        #[cfg(feature = "enc-attr")]
+        crate::enc::attr::bump(&crate::enc::attr::RC_BITS, 1);
         let bound = (self.range >> 11) * (*prob as u32);
         if bit == 0 {
             self.range = bound;
@@ -249,6 +253,8 @@ impl RangeEncoder {
     /// Encode `count` bits free of probability context (direct bits).
     #[inline]
     pub fn encode_direct_bits(&mut self, value: u32, count: u32) {
+        #[cfg(feature = "enc-attr")]
+        crate::enc::attr::bump(&crate::enc::attr::RC_DIRECT_BITS, u64::from(count));
         let mut count = count;
         loop {
             self.range >>= 1;

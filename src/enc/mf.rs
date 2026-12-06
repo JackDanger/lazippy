@@ -32,9 +32,27 @@
 //! prices over. The insert step for every tier lives in
 //! [`MatchFinder::insert_up_to`]: one walk-in per position, all three heads
 //! updated together.
+//!
+//! ### Binary-tree mode (the priced tier)
+//!
+//! [`MatchFinder::enable_tree`] swaps the 4-byte chain for per-bucket binary
+//! search trees over the following bytes (the BT4 class): every insertion
+//! walks its bucket's tree, collecting improving lengths on the way and
+//! re-rooting the tree at the new position, so a bounded walk narrows on
+//! real shared prefixes instead of stepping through every older position.
+//! The 2026-12-06 encode census measured the priced tier at 8 572 → 1 214
+//! match-finder instructions per input byte on a 2 MiB dickens slice
+//! (7-Zip's BT4 at `-mx5`: 708) — see STATUS.md.
 
-/// Hash table size is `1 << HASH_BITS` slots (a few KiB of head array).
-const HASH_BITS: usize = 11;
+/// 4-byte hash head bounds: the table holds `1 << bits` slots with `bits`
+/// scaled to the dictionary (one slot per two window positions, the same
+/// sizing class 7-Zip's `LzFind` uses for its 4-byte hash), clamped to
+/// `[HASH_BITS_MIN, HASH_BITS_MAX]`. An undersized head collapses unrelated
+/// 4-byte prefixes into one chain: the encode census measured 2^11 slots at
+/// 53 chain steps per input byte on `silesia/sao`, 95% of them byte-0
+/// rejects (hash-collision false candidates) — see STATUS.md.
+const HASH_BITS_MIN: u32 = 16;
+const HASH_BITS_MAX: u32 = 24;
 /// Classic LCG-style 4-byte hash multiplier (Knuth 2654435761).
 const HASH_MULT: u64 = 2_654_435_761;
 /// Odd byte multiplier for the 2/3-byte prefix hashes: bijective per byte,
@@ -119,7 +137,18 @@ pub(crate) struct MatchFinder {
     head2: Vec<u32>,
     /// 3-byte hash heads.
     head3: Vec<u32>,
+    /// Binary-tree mode (the priced tier's finder): per window slot, the
+    /// `[smaller, larger]` child links of that position's node in its
+    /// 4-byte hash bucket's tree. Empty in hash-chain mode.
+    son: Vec<u32>,
+    /// Tree mode only: the last walked position's candidate list, keyed by
+    /// `(pos, pushed_end)`. A tree position can be walked exactly once (the
+    /// walk re-roots the tree at it), so a repeated query replays this.
+    last_walk: Option<(usize, usize)>,
+    last_matches: Box<CoderMatches>,
     window_mask: usize,
+    /// `32 - hash_bits`: the 4-byte hash's top-bits shift.
+    hash_shift: u32,
     dict_size: usize,
     /// Absolute: positions `< inserted` are recorded in the chains.
     inserted: usize,
@@ -133,19 +162,53 @@ impl MatchFinder {
     /// [`MatchFinder::push`].
     pub(crate) fn new(dict_size: usize, nice_len: usize, depth: usize) -> Self {
         let window = dict_size.next_power_of_two();
+        let hash_bits =
+            (window.trailing_zeros().saturating_sub(1)).clamp(HASH_BITS_MIN, HASH_BITS_MAX);
         Self {
             buf: Vec::new(),
             base: 0,
-            head: vec![NO_POS; 1usize << HASH_BITS],
+            head: vec![NO_POS; 1usize << hash_bits],
             chain: vec![NO_POS; window],
             head2: vec![NO_POS; HASH2_SIZE],
             head3: vec![NO_POS; HASH3_SIZE],
+            son: Vec::new(),
+            last_walk: None,
+            last_matches: Box::new(CoderMatches::new()),
             window_mask: window - 1,
+            hash_shift: 32 - hash_bits,
             dict_size,
             inserted: 0,
             nice_len,
             depth,
         }
+    }
+
+    /// Switch to binary-tree mode (BT4 class): every later insertion links
+    /// its position into a per-bucket binary search tree ordered by the
+    /// bytes that follow, and [`MatchFinder::find_matches`] walks that tree
+    /// instead of the hash chain — each step narrows on a real shared
+    /// prefix, so a bounded walk sees the long candidates a chain walk
+    /// buries under short ones. Positions already recorded as chain links
+    /// enter the trees as leaves (correct; their subtrees start empty).
+    /// `depth` becomes the walk budget for insert-only (skip) walks too.
+    pub(crate) fn enable_tree(&mut self, depth: usize) {
+        if self.son.is_empty() {
+            self.son = vec![NO_POS; 2 * (self.window_mask + 1)];
+            // The chain ring is dead weight in tree mode.
+            self.chain = Vec::new();
+        }
+        self.depth = depth;
+    }
+
+    #[inline]
+    fn tree_mode(&self) -> bool {
+        !self.son.is_empty()
+    }
+
+    /// The constructor's chain-walk depth (the greedy tier's walk budget).
+    #[inline]
+    pub(crate) fn depth(&self) -> usize {
+        self.depth
     }
 
     /// Append raw input bytes to the window.
@@ -182,10 +245,14 @@ impl MatchFinder {
             let p = self.inserted;
             self.inserted += 1;
             if p + 4 <= self.pushed_end() {
-                let h4 = self.hash4(p);
-                let slot = p & self.window_mask;
-                self.chain[slot] = self.head[h4];
-                self.head[h4] = p as u32;
+                if self.tree_mode() {
+                    self.tree_walk(p, self.depth, None, 0);
+                } else {
+                    let h4 = self.hash4(p);
+                    let slot = p & self.window_mask;
+                    self.chain[slot] = self.head[h4];
+                    self.head[h4] = p as u32;
+                }
                 let (h2, h3) = (self.hash2(p), self.hash3(p));
                 self.head2[h2] = p as u32;
                 self.head3[h3] = p as u32;
@@ -197,6 +264,7 @@ impl MatchFinder {
     /// `(len, d)` with the 0-based stream distance `d` (the match starts
     /// `d + 1` bytes back). `None` when no match reaches
     /// [`MATCH_LEN_MIN`].
+    #[cfg(test)]
     pub(crate) fn find(&self, pos: usize) -> Option<(usize, u32)> {
         if pos + 4 > self.pushed_end() {
             return None;
@@ -210,6 +278,8 @@ impl MatchFinder {
         // (`d <= dict_size - 1`).
         let cap = pos.min(self.dict_size);
         let pos_rel = pos - self.base;
+        #[cfg(feature = "enc-attr")]
+        crate::enc::attr::bump(&crate::enc::attr::FIND_CALLS, 1);
         let mut cand = self.head[self.hash4(pos)];
         let mut depth = self.depth;
         let mut best_len = MATCH_LEN_MIN - 1;
@@ -227,7 +297,26 @@ impl MatchFinder {
             if dist > cap {
                 break;
             }
-            let len = self.compare(pos_rel, c - self.base, max_len);
+            // Quick reject: a candidate can only improve on `best_len` if it
+            // agrees at that index (`best_len < max_len` holds here — a
+            // `max_len` match ends the walk).
+            let cand_rel = c - self.base;
+            let len = if self.buf[pos_rel + best_len] != self.buf[cand_rel + best_len] {
+                0
+            } else {
+                self.compare(pos_rel, cand_rel, max_len)
+            };
+            #[cfg(feature = "enc-attr")]
+            {
+                use crate::enc::attr::*;
+                bump(&CHAIN_STEPS, 1);
+                bump(&COMPARE_BYTES, len as u64 + 1);
+                if len == 0 {
+                    bump(&BYTE0_REJECTS, 1);
+                } else if len <= best_len {
+                    bump(&PREFIX_REJECTS, 1);
+                }
+            }
             if len > best_len {
                 best_len = len;
                 best_d = dist as u32 - 1;
@@ -236,6 +325,8 @@ impl MatchFinder {
                 }
             }
             if depth == 0 {
+                #[cfg(feature = "enc-attr")]
+                crate::enc::attr::bump(&crate::enc::attr::DEPTH_EXHAUSTED, 1);
                 break;
             }
             depth -= 1;
@@ -256,7 +347,13 @@ impl MatchFinder {
     /// Read-only over the tables (the same insert step
     /// [`MatchFinder::insert_up_to`] feeds all tiers), so this borrows
     /// immutably.
-    pub(crate) fn find_matches(&self, pos: usize, depth: usize, out: &mut CoderMatches) {
+    pub(crate) fn find_matches(&mut self, pos: usize, depth: usize, out: &mut CoderMatches) {
+        #[cfg(feature = "enc-attr")]
+        crate::enc::attr::bump(&crate::enc::attr::FM_CALLS, 1);
+        if self.tree_mode() {
+            self.tree_find_matches(pos, depth, out);
+            return;
+        }
         out.clear();
         if pos + 4 > self.pushed_end() {
             return;
@@ -333,9 +430,13 @@ impl MatchFinder {
             // Quick reject: bytes at index 0 and at the current best length
             // must match before a full compare is worth it.
             let cand_rel = c - self.base;
+            #[cfg(feature = "enc-attr")]
+            crate::enc::attr::bump(&crate::enc::attr::FM_STEPS, 1);
             if self.buf[pos_rel] == self.buf[cand_rel]
                 && self.buf[pos_rel + len_best] == self.buf[cand_rel + len_best]
             {
+                #[cfg(feature = "enc-attr")]
+                crate::enc::attr::bump(&crate::enc::attr::FM_COMPARES, 1);
                 let len = 1 + self.compare(pos_rel + 1, cand_rel + 1, max_len - 1);
                 if len > len_best {
                     len_best = len;
@@ -351,6 +452,161 @@ impl MatchFinder {
             depth -= 1;
             cand = self.chain[c & self.window_mask];
         }
+    }
+
+    /// Tree-mode [`MatchFinder::find_matches`]: the 2/3-byte heads as in
+    /// chain mode, then one tree walk at `pos` that both collects the
+    /// improving lengths and links `pos` in as the bucket's new root. `pos`
+    /// must be the next uninserted position (or the last walked one, which
+    /// replays its cached list).
+    fn tree_find_matches(&mut self, pos: usize, depth: usize, out: &mut CoderMatches) {
+        let key = (pos, self.pushed_end());
+        if self.last_walk == Some(key) {
+            out.count = self.last_matches.count;
+            out.lens[..out.count].copy_from_slice(&self.last_matches.lens[..out.count]);
+            out.dists[..out.count].copy_from_slice(&self.last_matches.dists[..out.count]);
+            return;
+        }
+        out.clear();
+        if pos + 4 > self.pushed_end() || pos != self.inserted {
+            // Out of order (or no full hash look-ahead): nothing walkable.
+            // The drives only query in order, so this is a guard, not a path.
+            return;
+        }
+        self.inserted += 1;
+        let max_len = (self.pushed_end() - pos).min(MAX_ENCODE_LEN);
+        let cap = pos.min(self.dict_size);
+        let pos_rel = pos - self.base;
+        let mut len_best = 0usize;
+
+        let (h2, h3) = (self.hash2(pos), self.hash3(pos));
+        let head2 = self.head2[h2];
+        let head3 = self.head3[h3];
+        self.head2[h2] = pos as u32;
+        self.head3[h3] = pos as u32;
+        let nice_len_limit = self.nice_len.min(max_len);
+        for (cand, floor) in [(head2, MATCH_LEN_MIN), (head3, 3)] {
+            if cand == NO_POS || (floor == 3 && head3 == head2) {
+                continue;
+            }
+            let c = cand as usize;
+            if c >= self.base && c < pos && pos - c <= cap {
+                let cand_rel = c - self.base;
+                if self.buf[pos_rel] == self.buf[cand_rel] {
+                    let len = self.compare(pos_rel, cand_rel, max_len);
+                    if len >= floor && len > len_best {
+                        len_best = len;
+                        out.push(len, (pos - c - 1) as u32);
+                    }
+                }
+            }
+        }
+        if len_best >= nice_len_limit {
+            // Still link pos into its tree so later walks reach it.
+            self.tree_walk(pos, depth, None, 0);
+        } else {
+            self.tree_walk(pos, depth, Some(&mut *out), len_best);
+        }
+        // A walk capped at the nice length may have a longer true match;
+        // extend the longest entry to the real reach (the parse prices the
+        // full length).
+        if out.count > 0 {
+            let last = out.count - 1;
+            let len = out.lens[last] as usize;
+            if len >= nice_len_limit && len < max_len {
+                let cand_rel = pos_rel - out.dists[last] as usize - 1;
+                out.lens[last] =
+                    (len + self.compare(pos_rel + len, cand_rel + len, max_len - len)) as u32;
+            }
+        }
+        self.last_walk = Some((pos, self.pushed_end()));
+        self.last_matches.count = out.count;
+        self.last_matches.lens[..out.count].copy_from_slice(&out.lens[..out.count]);
+        self.last_matches.dists[..out.count].copy_from_slice(&out.dists[..out.count]);
+    }
+
+    /// Insert `pos` as the root of its 4-byte bucket's binary tree, walking
+    /// at most `depth + 1` older nodes. Each visited node's string is
+    /// compared from the shared prefix the two bounding subtrees guarantee
+    /// (`min(len_lo, len_hi)`); the node then hangs off the new root's
+    /// smaller or larger side and the walk continues into its opposite
+    /// child. With `out`, every length beating `len_best` is recorded. A
+    /// node equal to `pos` through the length limit (`nice_len`, capped by
+    /// the window end) takes its children over whole — the classic BT
+    /// splice — so the tree stays a search tree at that precision.
+    fn tree_walk(
+        &mut self,
+        pos: usize,
+        depth: usize,
+        mut out: Option<&mut CoderMatches>,
+        mut len_best: usize,
+    ) {
+        let h4 = self.hash4(pos);
+        let mut cand = self.head[h4];
+        self.head[h4] = pos as u32;
+        let len_limit = (self.pushed_end() - pos)
+            .min(self.nice_len)
+            .min(MAX_ENCODE_LEN);
+        // Strictly inside the slot ring: a node exactly one ring length back
+        // shares `pos`'s slot, whose links this walk is rewriting (with a
+        // power-of-two dict the ring is exactly `dict_size` long).
+        let cap = pos.min(self.dict_size).min(self.window_mask);
+        let pos_rel = pos - self.base;
+        let slot = (pos & self.window_mask) << 1;
+        // Link slots still open on the new root's two sides.
+        let mut lo_link = slot; // receives nodes smaller than pos
+        let mut hi_link = slot + 1; // receives nodes larger than pos
+        let (mut len_lo, mut len_hi) = (0usize, 0usize);
+        let mut steps = depth + 1;
+        loop {
+            if cand == NO_POS || steps == 0 {
+                break;
+            }
+            let c = cand as usize;
+            if c < self.base || c >= pos || pos - c > cap {
+                break;
+            }
+            steps -= 1;
+            let cand_rel = c - self.base;
+            let node = (c & self.window_mask) << 1;
+            let mut len = len_lo.min(len_hi);
+            debug_assert!(
+                self.buf[pos_rel..pos_rel + len] == self.buf[cand_rel..cand_rel + len],
+                "tree prefix bound broken at pos {pos} cand {c}: claimed {len} (lo {len_lo} hi {len_hi}), end {}",
+                self.pushed_end()
+            );
+            #[cfg(feature = "enc-attr")]
+            crate::enc::attr::bump(&crate::enc::attr::FM_STEPS, 1);
+            if self.buf[pos_rel + len] == self.buf[cand_rel + len] {
+                len += 1 + self.compare(pos_rel + len + 1, cand_rel + len + 1, len_limit - len - 1);
+                if len > len_best {
+                    len_best = len;
+                    if let Some(o) = out.as_deref_mut() {
+                        o.push(len, (pos - c - 1) as u32);
+                    }
+                }
+                if len >= len_limit {
+                    self.son[lo_link] = self.son[node];
+                    self.son[hi_link] = self.son[node + 1];
+                    return;
+                }
+            }
+            if self.buf[cand_rel + len] < self.buf[pos_rel + len] {
+                // cand < pos: it and its smaller subtree hang on the low side;
+                // keep walking its larger child.
+                self.son[lo_link] = cand;
+                lo_link = node + 1;
+                cand = self.son[node + 1];
+                len_lo = len;
+            } else {
+                self.son[hi_link] = cand;
+                hi_link = node;
+                cand = self.son[node];
+                len_hi = len;
+            }
+        }
+        self.son[lo_link] = NO_POS;
+        self.son[hi_link] = NO_POS;
     }
 
     /// Match length at absolute `pos` against an earlier absolute candidate
@@ -390,8 +646,8 @@ impl MatchFinder {
     fn hash4(&self, absolute_pos: usize) -> usize {
         let src = &self.buf[absolute_pos - self.base..absolute_pos - self.base + 4];
         let v = u32::from_le_bytes([src[0], src[1], src[2], src[3]]);
-        ((v as u64).wrapping_mul(HASH_MULT) >> (32 - HASH_BITS)) as usize
-            & ((1usize << HASH_BITS) - 1)
+        // Multiplicative hash: the top `hash_bits` of the 32-bit product.
+        (v.wrapping_mul(HASH_MULT as u32) >> self.hash_shift) as usize
     }
 
     /// 2-byte prefix hash: a fixed first byte keeps the multiplier constant,
@@ -420,8 +676,22 @@ impl MatchFinder {
     /// past `cand`; the decoder's overlapping copy reproduces the bytes).
     #[inline]
     fn compare(&self, pos_rel: usize, cand_rel: usize, max_len: usize) -> usize {
+        // Eight bytes per step: the first differing byte is the lowest set
+        // byte of the little-endian xor. `cand_rel < pos_rel`, so bounding
+        // the `pos` side by the buffer end bounds both.
+        let a = &self.buf[pos_rel..];
+        let b = &self.buf[cand_rel..];
+        let max_len = max_len.min(a.len());
         let mut len = 0usize;
-        while len < max_len && self.buf[pos_rel + len] == self.buf[cand_rel + len] {
+        while len + 8 <= max_len {
+            let x = u64::from_le_bytes(a[len..len + 8].try_into().unwrap())
+                ^ u64::from_le_bytes(b[len..len + 8].try_into().unwrap());
+            if x != 0 {
+                return len + (x.trailing_zeros() / 8) as usize;
+            }
+            len += 8;
+        }
+        while len < max_len && a[len] == b[len] {
             len += 1;
         }
         len
