@@ -27,6 +27,73 @@ const RC_BIT_MODEL_OFFSET: u32 = (1u32 << MOVE_BITS)
 /// Initial value for every probability slot.
 pub const PROB_INIT: u16 = (BIT_MODEL_TOTAL / 2) as u16;
 
+/// Select between two *already loaded* child probabilities by the decoded
+/// bit (`code >= bound` → `p1`, else `p0`; `mask` is the same decision
+/// as the walk's all-ones/zero mask, kept in the signature for the record
+/// of the measured alternatives below).
+///
+/// This is the load-bearing half of the fan-out walk: written as a plain
+/// `if`, LLVM folds "load both, select the value" back into "select the
+/// address, load once", which puts the load right back on the per-bit
+/// dependency chain (measured on aarch64: the plain form keeps ~1/3 of the
+/// fan-out's gain). The asm `csel` (AArch64) / `cmovae` (x86_64) keeps both
+/// loads issued ahead of the compare. Measured and rejected on aarch64: an
+/// asm-laundered mask (`p0 ^ ((p0 ^ p1) & m)`) — opaque to LLVM too, but
+/// its and/xor tail lengthens the chain (0.988× of the single-bit chain).
+#[inline(always)]
+#[allow(unused_variables)]
+fn select_loaded(code: u32, bound: u32, mask: u32, p0: u32, p1: u32) -> u32 {
+    #[cfg(all(feature = "optimization", target_arch = "aarch64"))]
+    {
+        let out: u32;
+        // Safety: pure register arithmetic; no memory, no stack, flags
+        // clobbered (declared by the absence of `preserves_flags`).
+        unsafe {
+            core::arch::asm!(
+                "cmp {c:w}, {b:w}",
+                "csel {o:w}, {p1:w}, {p0:w}, hs",
+                c = in(reg) code,
+                b = in(reg) bound,
+                p0 = in(reg) p0,
+                p1 = in(reg) p1,
+                o = lateout(reg) out,
+                options(pure, nomem, nostack),
+            );
+        }
+        out
+    }
+    #[cfg(all(feature = "optimization", target_arch = "x86_64"))]
+    {
+        let mut out = p0;
+        // Safety: pure register arithmetic; flags clobbered. `cmovae` moves
+        // when `code >= bound` (unsigned, CF = 0) — the same decision as
+        // the walk's mask.
+        unsafe {
+            core::arch::asm!(
+                "cmp {c:e}, {b:e}",
+                "cmovae {o:e}, {p1:e}",
+                c = in(reg) code,
+                b = in(reg) bound,
+                p1 = in(reg) p1,
+                o = inout(reg) out,
+                options(pure, nomem, nostack),
+            );
+        }
+        out
+    }
+    #[cfg(not(all(
+        feature = "optimization",
+        any(target_arch = "aarch64", target_arch = "x86_64")
+    )))]
+    {
+        if code >= bound {
+            p1
+        } else {
+            p0
+        }
+    }
+}
+
 /// Reads LZMA range-coder bits and drives the probability model.
 pub struct RangeDecoder<'a> {
     bytes: &'a [u8],
@@ -60,6 +127,18 @@ impl<'a> RangeDecoder<'a> {
             range: 0xFFFF_FFFF,
             code,
         })
+    }
+
+    /// A field-for-field copy of the coder (crate-internal: the engine
+    /// walks a frame-local copy so the coder state stays in registers, then
+    /// writes it back).
+    pub(crate) fn local_copy(&self) -> Self {
+        Self {
+            bytes: self.bytes,
+            pos: self.pos,
+            range: self.range,
+            code: self.code,
+        }
     }
 
     /// Number of compressed bytes consumed so far (including the 5-byte
@@ -114,6 +193,274 @@ impl<'a> RangeDecoder<'a> {
         *prob = p.wrapping_sub(p.wrapping_add(offset) >> MOVE_BITS) as u16;
 
         mask & 1
+    }
+
+    /// Decode one normal (unmatched) literal: the 8-bit tree walk over a
+    /// padded literal row, in the **child fan-out** shape. Returns the byte
+    /// (`0..=255`).
+    ///
+    /// Public (with the matched / tree / reverse-tree walks below) so
+    /// sibling engines driving this `RangeDecoder` — xzippy's LZMA2 engine —
+    /// can ride the same walks; a row must be a `[u16; 0x400]` (the
+    /// `0x300`-slot literal tree plus padding).
+    ///
+    /// The single-bit chain (`decode_bit` per level) serializes, per bit,
+    /// `compare → symbol → node address → probability load → multiply`:
+    /// the load of the next node's probability waits on the bit just
+    /// decoded. Here both children of the current node (`2s`, `2s + 1`)
+    /// are loaded *before* the current bit resolves — their addresses only
+    /// need `s` — and the decided bit selects one of the two already-loaded
+    /// values. The per-bit critical path shrinks to
+    /// `range → (range >> 11) · p → compare → select`, with the load off the
+    /// chain. Nothing is speculative: every candidate is exact, no state is
+    /// ever rolled back, and the arithmetic (normalize-before-bit order,
+    /// bound, probability update) is bit-identical to eight `decode_bit`
+    /// calls on nodes `1..=255`.
+    ///
+    /// `row` is a padded `[u16; 0x400]` literal row: the last level's
+    /// child loads (nodes `256..=511`) read padding/the matched half and are
+    /// discarded, so no level needs a bounds special-case.
+    #[inline(always)]
+    pub fn decode_literal_fanout(&mut self, row: &mut [u16; 0x400]) -> u32 {
+        let p = row[1] as u32;
+        self.literal_fanout_tail::<true>(row, 1, p, 0) - 0x100
+    }
+
+    /// The fan-out walk from node `sym` (whose probability `p` is already
+    /// loaded) at tree level `level` down to the leaves; returns the final
+    /// `0x100..=0x1FF` symbol. Shared by the normal walk (from the root) and
+    /// the matched walk's post-disagreement tail (a matched literal's
+    /// remaining bits index the plain `1..=255` tree).
+    ///
+    /// `FROM_ROOT` pins the start level to a compile-time zero so the
+    /// normal walk stays fully unrolled (measured: the runtime-level form
+    /// costs the normal walk ~2% on literal-heavy members).
+    #[inline(always)]
+    fn literal_fanout_tail<const FROM_ROOT: bool>(
+        &mut self,
+        row: &mut [u16; 0x400],
+        sym: usize,
+        p: u32,
+        level: u32,
+    ) -> u32 {
+        let mut range = self.range;
+        let mut code = self.code;
+        let mut pos = self.pos;
+        let bytes = self.bytes;
+        let mut sym = sym;
+        let mut p = p;
+        let mut i = if FROM_ROOT { 0 } else { level };
+        while i < 8 {
+            if range < TOP_VALUE {
+                let b = bytes.get(pos).copied().unwrap_or(0);
+                pos += 1;
+                code = (code << 8) | b as u32;
+                range <<= 8;
+            }
+            // Children first: their addresses depend only on `sym`.
+            let c = (2 * sym) & 0x3FE;
+            let p0 = row[c] as u32;
+            let p1 = row[c | 1] as u32;
+
+            let bound = (range >> 11) * p;
+            let code_before = code;
+            let bit = (code >= bound) as u32;
+            let mask = 0u32.wrapping_sub(bit);
+            range = (bound & !mask) | (range.wrapping_sub(bound) & mask);
+            code -= bound & mask;
+            let offset = RC_BIT_MODEL_OFFSET & !mask;
+            row[sym & 0x3FF] = p.wrapping_sub(p.wrapping_add(offset) >> MOVE_BITS) as u16;
+
+            p = select_loaded(code_before, bound, mask, p0, p1);
+            sym = c | bit as usize;
+            i += 1;
+        }
+        self.range = range;
+        self.code = code;
+        self.pos = pos;
+        sym as u32
+    }
+
+    /// Decode one *matched* literal (the post-match walk, biased by the
+    /// byte at `rep0`) in the fan-out shape, split in two phases.
+    ///
+    /// The reference walk's node index is `offset + match_bit + symbol`,
+    /// with `offset = 0x100` while every decoded bit has agreed with the
+    /// match byte and `0` from the first disagreement on — after which the
+    /// remaining bits walk the plain `1..=255` tree. Phase one runs while
+    /// the walk agrees: both successors are known from `sym` and the match
+    /// byte alone (`0x100 + next_match_bit + 2s + match_bit` if this bit
+    /// agrees, `2s + !match_bit` if not), so both load ahead of the bit.
+    /// The phase exit is a branch on the decoded bit (taken once per
+    /// matched literal, at the disagreement), and the agreeing path's
+    /// probability is used without waiting on any select. Phase two is
+    /// [`Self::literal_fanout_tail`]. Exact, no rollback; the arithmetic is
+    /// the reference walk's bit for bit. Indices stay inside the padded
+    /// `0x400` row (`0x100 + 0x100 + 0x1FF` at most).
+    #[inline(always)]
+    pub fn decode_matched_literal_fanout(
+        &mut self,
+        row: &mut [u16; 0x400],
+        match_byte: u32,
+    ) -> u32 {
+        let mut range = self.range;
+        let mut code = self.code;
+        let mut pos = self.pos;
+        let bytes = self.bytes;
+        // Level `j`'s match bit sits at bit 8 of `mb`.
+        let mut mb = match_byte << 1;
+        let mut sym: usize = 1;
+        let mut idx = (0x100 + (mb & 0x100) + 1) as usize;
+        let mut p = row[idx] as u32;
+        let mut level = 0u32;
+        while level < 8 {
+            if range < TOP_VALUE {
+                let b = bytes.get(pos).copied().unwrap_or(0);
+                pos += 1;
+                code = (code << 8) | b as u32;
+                range <<= 8;
+            }
+            let mbit = ((mb >> 8) & 1) as usize;
+            let mbn = (mb << 1) & 0x100;
+            let s2 = sym << 1;
+            let i_agree = (0x100 + mbn as usize + s2 + mbit) & 0x3FF;
+            let i_split = (s2 + (mbit ^ 1)) & 0x3FF;
+            let p_agree = row[i_agree] as u32;
+            let p_split = row[i_split] as u32;
+
+            let bound = (range >> 11) * p;
+            let bit = (code >= bound) as u32;
+            let mask = 0u32.wrapping_sub(bit);
+            range = (bound & !mask) | (range.wrapping_sub(bound) & mask);
+            code -= bound & mask;
+            let off = RC_BIT_MODEL_OFFSET & !mask;
+            row[idx & 0x3FF] = p.wrapping_sub(p.wrapping_add(off) >> MOVE_BITS) as u16;
+
+            sym = s2 | bit as usize;
+            mb <<= 1;
+            level += 1;
+            if bit as usize != mbit {
+                self.range = range;
+                self.code = code;
+                self.pos = pos;
+                return self.literal_fanout_tail::<false>(row, sym, p_split, level) - 0x100;
+            }
+            p = p_agree;
+            idx = i_agree;
+        }
+        self.range = range;
+        self.code = code;
+        self.pos = pos;
+        sym as u32 - 0x100
+    }
+
+    /// Fixed-size bit tree in the child fan-out shape (see
+    /// [`Self::decode_literal_fanout`]): `N` symbols, nodes `1..N`, `N` a
+    /// power of two. Both children load before each bit resolves; the
+    /// last level's child indices wrap through `& (N - 1)` and their loads
+    /// are discarded. With `REVERSE` the decoded bits are returned
+    /// least-significant first (the align / distance-footer trees). Exact,
+    /// bit-identical to [`Self::decode_bit_tree`] /
+    /// [`Self::decode_reverse_bit_tree`].
+    #[inline(always)]
+    pub fn decode_tree_fanout<const N: usize, const REVERSE: bool>(
+        &mut self,
+        probs: &mut [u16; N],
+    ) -> u32 {
+        let mut range = self.range;
+        let mut code = self.code;
+        let mut pos = self.pos;
+        let bytes = self.bytes;
+        let mut sym: usize = 1;
+        let mut p = probs[1 & (N - 1)] as u32;
+        let mut result = 0u32;
+        let mut i = 0;
+        while (1usize << i) < N {
+            if range < TOP_VALUE {
+                let b = bytes.get(pos).copied().unwrap_or(0);
+                pos += 1;
+                code = (code << 8) | b as u32;
+                range <<= 8;
+            }
+            let c = 2 * sym;
+            let p0 = probs[c & (N - 1)] as u32;
+            let p1 = probs[(c | 1) & (N - 1)] as u32;
+
+            let bound = (range >> 11) * p;
+            let code_before = code;
+            let bit = (code >= bound) as u32;
+            let mask = 0u32.wrapping_sub(bit);
+            range = (bound & !mask) | (range.wrapping_sub(bound) & mask);
+            code -= bound & mask;
+            let offset = RC_BIT_MODEL_OFFSET & !mask;
+            probs[sym & (N - 1)] = p.wrapping_sub(p.wrapping_add(offset) >> MOVE_BITS) as u16;
+
+            p = select_loaded(code_before, bound, mask, p0, p1);
+            sym = c | bit as usize;
+            result |= bit << i;
+            i += 1;
+        }
+        self.range = range;
+        self.code = code;
+        self.pos = pos;
+        if REVERSE {
+            result
+        } else {
+            sym as u32 - N as u32
+        }
+    }
+
+    /// Reverse bit tree of runtime depth `bits` rooted at `base` inside a
+    /// padded `[u16; 256]` table (the distance-footer trees, which share one
+    /// table at per-slot offsets), in the child fan-out shape. Node `sym`
+    /// lives at `base + sym`, exactly as [`Self::decode_reverse_bit_tree`]
+    /// indexes the `base..base + (1 << bits)` slice; the last level's child
+    /// loads land in the padding (`base + 2 * sym + 1 <= 92 + 63`) and are
+    /// discarded. Exact, bit-identical to the reference walk.
+    #[inline(always)]
+    pub fn decode_reverse_fanout_at(
+        &mut self,
+        probs: &mut [u16; 256],
+        base: usize,
+        bits: u32,
+    ) -> u32 {
+        let mut range = self.range;
+        let mut code = self.code;
+        let mut pos = self.pos;
+        let bytes = self.bytes;
+        let mut sym: usize = 1;
+        let mut p = probs[(base + 1) & 0xFF] as u32;
+        let mut result = 0u32;
+        let mut i = 0;
+        while i < bits {
+            if range < TOP_VALUE {
+                let b = bytes.get(pos).copied().unwrap_or(0);
+                pos += 1;
+                code = (code << 8) | b as u32;
+                range <<= 8;
+            }
+            let c = 2 * sym;
+            let p0 = probs[(base + c) & 0xFF] as u32;
+            let p1 = probs[(base + c + 1) & 0xFF] as u32;
+
+            let bound = (range >> 11) * p;
+            let code_before = code;
+            let bit = (code >= bound) as u32;
+            let mask = 0u32.wrapping_sub(bit);
+            range = (bound & !mask) | (range.wrapping_sub(bound) & mask);
+            code -= bound & mask;
+            let offset = RC_BIT_MODEL_OFFSET & !mask;
+            probs[(base + sym) & 0xFF] = p.wrapping_sub(p.wrapping_add(offset) >> MOVE_BITS) as u16;
+
+            p = select_loaded(code_before, bound, mask, p0, p1);
+            sym = c | bit as usize;
+            result |= bit << i;
+            i += 1;
+        }
+        self.range = range;
+        self.code = code;
+        self.pos = pos;
+        result
     }
 
     /// Decode a fixed-size bit tree: `probs.len()` symbols, `probs.len() - 1`
@@ -412,6 +759,139 @@ impl<'a> RangeDecoder<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// xorshift64* — deterministic test entropy.
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 >> 12;
+            self.0 ^= self.0 << 25;
+            self.0 ^= self.0 >> 27;
+            self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
+        }
+        fn prob(&mut self) -> u16 {
+            // Valid LZMA probabilities live in 31..=2017 after updates;
+            // cover the whole reachable band plus the init value.
+            match self.next() % 8 {
+                0 => PROB_INIT,
+                1 => 31,
+                2 => 2017,
+                _ => 31 + (self.next() % (2017 - 31 + 1)) as u16,
+            }
+        }
+    }
+
+    /// A stream whose decoder state starts anywhere: random length (incl.
+    /// streams that run past their end into the zero padding), random body.
+    fn random_stream(rng: &mut Rng) -> Vec<u8> {
+        let len = 5 + (rng.next() % 40) as usize;
+        let mut v: Vec<u8> = (0..len).map(|_| rng.next() as u8).collect();
+        v[0] = 0;
+        v
+    }
+
+    fn same_state(a: &RangeDecoder, b: &RangeDecoder) -> bool {
+        a.range == b.range && a.code == b.code && a.pos == b.pos
+    }
+
+    /// Differential gate for the fan-out walks: every walk must match the
+    /// single-bit reference chain exactly — decoded symbol, `range`,
+    /// `code`, byte position and every probability slot — across random
+    /// rows, random streams (incl. past-the-end zero padding) and random
+    /// pre-walk coder states (by burning a random number of bits first).
+    #[test]
+    fn fanout_walks_match_single_bit_chain() {
+        let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
+        for _ in 0..20_000 {
+            let stream = random_stream(&mut rng);
+            let burn = (rng.next() % 24) as usize;
+            let mut ra = RangeDecoder::new(&stream).unwrap();
+            let mut burn_p = 1024u16;
+            for _ in 0..burn {
+                ra.decode_bit(&mut burn_p);
+            }
+            let mut rb = RangeDecoder {
+                bytes: ra.bytes,
+                pos: ra.pos,
+                range: ra.range,
+                code: ra.code,
+            };
+
+            // Normal literal.
+            let mut row_a = [0u16; 0x400];
+            for p in row_a.iter_mut() {
+                *p = rng.prob();
+            }
+            let mut row_b = row_a;
+            let mut sym = 1u32;
+            while sym < 0x100 {
+                sym = (sym << 1) | ra.decode_bit(&mut row_a[sym as usize]);
+            }
+            let got = rb.decode_literal_fanout(&mut row_b);
+            assert_eq!(sym - 0x100, got);
+            assert!(same_state(&ra, &rb));
+            assert_eq!(row_a, row_b);
+
+            // Matched literal against a random match byte.
+            let match_byte_init = (rng.next() & 0xFF) as u32;
+            let mut match_byte = match_byte_init;
+            let mut sym = 1u32;
+            let mut offset = 0x100u32;
+            while sym < 0x100 {
+                match_byte <<= 1;
+                let match_bit = match_byte & offset;
+                let bit = ra.decode_bit(&mut row_a[(offset + match_bit + sym) as usize]);
+                sym = (sym << 1) | bit;
+                offset &= (0u32.wrapping_sub(bit)) ^ !match_bit;
+            }
+            let got = rb.decode_matched_literal_fanout(&mut row_b, match_byte_init);
+            assert_eq!(sym - 0x100, got);
+            assert!(same_state(&ra, &rb));
+            assert_eq!(row_a, row_b);
+
+            // Forward / reverse fixed trees (3-, 4-, 6-, 8-bit).
+            fn trees<const N: usize>(rng: &mut Rng, ra: &mut RangeDecoder, rb: &mut RangeDecoder) {
+                let mut a = [0u16; N];
+                for p in a.iter_mut() {
+                    *p = rng.prob();
+                }
+                let mut b = a;
+                assert_eq!(
+                    ra.decode_bit_tree(&mut a),
+                    rb.decode_tree_fanout::<N, false>(&mut b)
+                );
+                assert!(same_state(ra, rb));
+                assert_eq!(a, b);
+                assert_eq!(
+                    ra.decode_reverse_bit_tree(&mut a),
+                    rb.decode_tree_fanout::<N, true>(&mut b)
+                );
+                assert!(same_state(ra, rb));
+                assert_eq!(a, b);
+            }
+            trees::<8>(&mut rng, &mut ra, &mut rb);
+            trees::<16>(&mut rng, &mut ra, &mut rb);
+            trees::<64>(&mut rng, &mut ra, &mut rb);
+            trees::<256>(&mut rng, &mut ra, &mut rb);
+
+            // Distance-footer trees at every slot's base/depth.
+            const LO: [usize; 10] = [0, 2, 4, 8, 12, 20, 28, 44, 60, 92];
+            let mut ta = [0u16; 256];
+            for p in ta.iter_mut() {
+                *p = rng.prob();
+            }
+            let mut tb = ta;
+            for (col, &lo) in LO.iter().enumerate() {
+                let bits = (col as u32 + 4) / 2 - 1; // slot 4+col: (slot >> 1) - 1
+                let hi = lo + (1 << bits);
+                let want = ra.decode_reverse_bit_tree(&mut ta[lo..hi]);
+                let got = rb.decode_reverse_fanout_at(&mut tb, lo, bits);
+                assert_eq!(want, got);
+                assert!(same_state(&ra, &rb));
+            }
+            assert_eq!(ta, tb);
+        }
+    }
 
     /// Encode-check parity: a stream of all-zero bits through a fixed
     /// probability decode against a hand-computed reference.

@@ -56,7 +56,10 @@ pub(crate) struct Engine {
     is_rep2: [u16; STATES],
     is_rep0_long: [[u16; POS_STATES_MAX]; STATES],
     dist_slots: [[u16; DIST_SLOTS]; DIST_STATES],
-    dist_special: [u16; 124],
+    /// The distance-footer reverse trees (`124` live slots), padded to
+    /// `256` so the fan-out walk's discarded last-level child loads stay in
+    /// bounds without a per-slot special case.
+    dist_special: [u16; 256],
     dist_align: [u16; 1 << ALIGN_BITS],
 
     len: LengthCoder,
@@ -191,6 +194,24 @@ impl Engine {
         out: &mut Vec<u8>,
         target_len: usize,
     ) -> LazippyResult<()> {
+        // Run the walk on a frame-local copy of the coder so its
+        // `range`/`code`/`pos` live in registers across symbols instead of
+        // round-tripping through the caller's struct (a store-to-load
+        // forward on the bit chain at every walk boundary).
+        let mut local = rc.local_copy();
+        let result = self.decode_exact_walk(&mut local, dict, out, target_len);
+        *rc = local;
+        result
+    }
+
+    #[inline(always)]
+    fn decode_exact_walk(
+        &mut self,
+        rc: &mut RangeDecoder,
+        dict: &mut Dict,
+        out: &mut Vec<u8>,
+        target_len: usize,
+    ) -> LazippyResult<()> {
         self.target_len = Some(target_len);
         while out.len() < target_len {
             if self.end_marker {
@@ -236,6 +257,21 @@ impl Engine {
     /// error — never unbounded (`markerless` bodies would otherwise grow
     /// forever; the fuzz harness OOM'd on a 20-byte crafted input).
     pub(crate) fn decode_to_marker(
+        &mut self,
+        rc: &mut RangeDecoder,
+        dict: &mut Dict,
+        out: &mut Vec<u8>,
+        out_cap: usize,
+    ) -> LazippyResult<()> {
+        // Frame-local coder, as in `decode_exact`.
+        let mut local = rc.local_copy();
+        let result = self.decode_to_marker_walk(&mut local, dict, out, out_cap);
+        *rc = local;
+        result
+    }
+
+    #[inline(always)]
+    fn decode_to_marker_walk(
         &mut self,
         rc: &mut RangeDecoder,
         dict: &mut Dict,
@@ -301,11 +337,13 @@ impl Engine {
                 self.lc_bits,
             )
         };
-        // Locate the row once, before the bit loop: the `[u16; 0x400]` row is
-        // chunked to its `0x300` probability tree statically.
-        let probs = &mut self.literal_probs[sub][..0x300];
+        // Locate the row once, before the bit loop. The production walks
+        // take the whole padded `[u16; 0x400]` row (the child fan-out's
+        // discarded last-level loads land in the padding); the
+        // `single-bit-chain` A/B walks use its `0x300` probability tree.
+        let row = &mut self.literal_probs[sub];
 
-        let mut symbol = 1u32;
+        let symbol: u32;
         if in_literal_state {
             // Spec-redesign family instrument (no-op without `spec-attr`):
             // snapshot the frozen row + rc state; the walk's truth is folded
@@ -314,30 +352,51 @@ impl Engine {
             // measurement: the walk's already-computed sub-coder index and
             // the prev-byte run class off the decoded stream's tail.
             spec_attr::literal_begin(
-                probs,
+                &row[..0x300],
                 rc.code(),
                 rc.range(),
                 sub,
                 spec_attr::run_class_of(out),
             );
-            while symbol < 0x100 {
-                symbol = (symbol << 1) | rc.decode_bit(&mut probs[symbol as usize]);
+            #[cfg(feature = "single-bit-chain")]
+            {
+                let probs = &mut row[..0x300];
+                let mut sym = 1u32;
+                while sym < 0x100 {
+                    sym = (sym << 1) | rc.decode_bit(&mut probs[sym as usize]);
+                }
+                symbol = sym;
+            }
+            #[cfg(not(feature = "single-bit-chain"))]
+            {
+                symbol = 0x100 | rc.decode_literal_fanout(row);
             }
             attr::bump(attr::SLOT_LIT_NORMAL, 8);
         } else {
-            let mut match_byte = dict.get_byte(reps0 as usize) as u32;
+            let match_byte = dict.get_byte(reps0 as usize) as u32;
             // Spec-redesign condition-2 instrument (no-op without
             // `spec-attr`): snapshot the frozen full row + rc state + the
             // leading-run byte this walk's lanes are biased against; the
             // same `literal_end` below folds the matched replay.
-            spec_attr::matched_begin(probs, rc.code(), rc.range(), match_byte);
-            let mut offset: u32 = 0x100;
-            while symbol < 0x100 {
-                match_byte <<= 1;
-                let match_bit = match_byte & offset;
-                let bit = rc.decode_bit(&mut probs[(offset + match_bit + symbol) as usize]);
-                symbol = (symbol << 1) | bit;
-                offset &= (0u32.wrapping_sub(bit)) ^ !match_bit;
+            spec_attr::matched_begin(&row[..0x300], rc.code(), rc.range(), match_byte);
+            #[cfg(feature = "single-bit-chain")]
+            {
+                let probs = &mut row[..0x300];
+                let mut match_byte = match_byte;
+                let mut sym = 1u32;
+                let mut offset: u32 = 0x100;
+                while sym < 0x100 {
+                    match_byte <<= 1;
+                    let match_bit = match_byte & offset;
+                    let bit = rc.decode_bit(&mut probs[(offset + match_bit + sym) as usize]);
+                    sym = (sym << 1) | bit;
+                    offset &= (0u32.wrapping_sub(bit)) ^ !match_bit;
+                }
+                symbol = sym;
+            }
+            #[cfg(not(feature = "single-bit-chain"))]
+            {
+                symbol = 0x100 | rc.decode_matched_literal_fanout(row, match_byte);
             }
             attr::bump(attr::SLOT_LIT_MATCHED, 8);
         }
@@ -372,7 +431,10 @@ impl Engine {
             rc.code(),
             rc.range(),
         );
+        #[cfg(feature = "single-bit-chain")]
         let slot = rc.decode_bit_tree(&mut self.dist_slots[dist_state]);
+        #[cfg(not(feature = "single-bit-chain"))]
+        let slot = rc.decode_tree_fanout::<DIST_SLOTS, false>(&mut self.dist_slots[dist_state]);
         spec_attr::tree_end(slot);
         attr::bump(attr::SLOT_DIST_SLOT, 6);
 
@@ -393,7 +455,10 @@ impl Engine {
                     rc.code(),
                     rc.range(),
                 );
+                #[cfg(feature = "single-bit-chain")]
                 let footer = rc.decode_reverse_bit_tree(&mut self.dist_special[lo..hi]);
+                #[cfg(not(feature = "single-bit-chain"))]
+                let footer = rc.decode_reverse_fanout_at(&mut self.dist_special, lo, limit);
                 spec_attr::tree_end(footer);
                 dist += footer;
                 attr::bump(attr::SLOT_DIST_SPECIAL, (hi - lo) as u64);
@@ -406,7 +471,11 @@ impl Engine {
                     rc.code(),
                     rc.range(),
                 );
+                #[cfg(feature = "single-bit-chain")]
                 let align = rc.decode_reverse_bit_tree(&mut self.dist_align);
+                #[cfg(not(feature = "single-bit-chain"))]
+                let align =
+                    rc.decode_tree_fanout::<{ 1 << ALIGN_BITS }, true>(&mut self.dist_align);
                 spec_attr::tree_end(align);
                 dist += align;
                 attr::bump(attr::SLOT_DIST_DIRECT, (limit - ALIGN_BITS as u32) as u64);
@@ -570,7 +639,10 @@ impl LengthCoder {
                 rc.code(),
                 rc.range(),
             );
+            #[cfg(feature = "single-bit-chain")]
             let len = rc.decode_bit_tree(&mut self.low[pos_state]);
+            #[cfg(not(feature = "single-bit-chain"))]
+            let len = rc.decode_tree_fanout::<LOW_SYMBOLS, false>(&mut self.low[pos_state]);
             spec_attr::tree_end(len);
             attr::bump(attr::SLOT_LEN_LOW, 4);
             return len + MATCH_LEN_MIN as u32;
@@ -591,7 +663,10 @@ impl LengthCoder {
                 rc.code(),
                 rc.range(),
             );
+            #[cfg(feature = "single-bit-chain")]
             let len = rc.decode_bit_tree(&mut self.mid[pos_state]);
+            #[cfg(not(feature = "single-bit-chain"))]
+            let len = rc.decode_tree_fanout::<MID_SYMBOLS, false>(&mut self.mid[pos_state]);
             spec_attr::tree_end(len);
             attr::bump(attr::SLOT_LEN_MID, 5);
             len + MATCH_LEN_MIN as u32 + LOW_SYMBOLS as u32
@@ -603,7 +678,10 @@ impl LengthCoder {
                 rc.code(),
                 rc.range(),
             );
+            #[cfg(feature = "single-bit-chain")]
             let len = rc.decode_bit_tree(&mut self.high);
+            #[cfg(not(feature = "single-bit-chain"))]
+            let len = rc.decode_tree_fanout::<HIGH_SYMBOLS, false>(&mut self.high);
             spec_attr::tree_end(len);
             attr::bump(attr::SLOT_LEN_HIGH, 10);
             len + MATCH_LEN_MIN as u32 + LOW_SYMBOLS as u32 + MID_SYMBOLS as u32
