@@ -26,6 +26,10 @@ decode-attr = []
 # Speculative multi-bit decode instrument for the decode-redesign family
 # (measurement-only, rides the normal-literal walk; zero cost when off).
 spec-attr = []
+# A/B instrument: the pre-fan-out single-bit-chain tree walks
+# (`decode_bit` per tree level, literal + length + slot + align trees).
+# Off by default; the fan-out walks are the production path.
+single-bit-chain = []
 
 [dev-dependencies]
 criterion = { version = "0.5", features = ["html_reports"] }
