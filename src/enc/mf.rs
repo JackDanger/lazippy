@@ -485,6 +485,8 @@ impl MatchFinder {
         self.head2[h2] = pos as u32;
         self.head3[h3] = pos as u32;
         let nice_len_limit = self.nice_len.min(max_len);
+        // Head probes compare up to the nice length only: a longest entry
+        // that reaches it is extended to the real reach after the walk.
         for (cand, floor) in [(head2, MATCH_LEN_MIN), (head3, 3)] {
             if cand == NO_POS || (floor == 3 && head3 == head2) {
                 continue;
@@ -493,7 +495,7 @@ impl MatchFinder {
             if c >= self.base && c < pos && pos - c <= cap {
                 let cand_rel = c - self.base;
                 if self.buf[pos_rel] == self.buf[cand_rel] {
-                    let len = self.compare(pos_rel, cand_rel, max_len);
+                    let len = self.compare(pos_rel, cand_rel, nice_len_limit);
                     if len >= floor && len > len_best {
                         len_best = len;
                         out.push(len, (pos - c - 1) as u32);
@@ -538,11 +540,11 @@ impl MatchFinder {
         &mut self,
         pos: usize,
         depth: usize,
-        mut out: Option<&mut CoderMatches>,
-        mut len_best: usize,
+        out: Option<&mut CoderMatches>,
+        len_best: usize,
     ) {
         let h4 = self.hash4(pos);
-        let mut cand = self.head[h4];
+        let cand = self.head[h4];
         self.head[h4] = pos as u32;
         let len_limit = (self.pushed_end() - pos)
             .min(self.nice_len)
@@ -551,81 +553,42 @@ impl MatchFinder {
         // shares `pos`'s slot, whose links this walk is rewriting (with a
         // power-of-two dict the ring is exactly `dict_size` long).
         let cap = pos.min(self.dict_size).min(self.window_mask);
-        let pos_rel = pos - self.base;
-        let slot = (pos & self.window_mask) << 1;
-        // Link slots still open on the new root's two sides.
-        let mut lo_link = slot; // receives nodes smaller than pos
-        let mut hi_link = slot + 1; // receives nodes larger than pos
-        let (mut len_lo, mut len_hi) = (0usize, 0usize);
-        let mut steps = depth + 1;
-        loop {
-            if cand == NO_POS || steps == 0 {
-                break;
-            }
-            let c = cand as usize;
-            if c < self.base || c >= pos || pos - c > cap {
-                break;
-            }
-            steps -= 1;
-            let cand_rel = c - self.base;
-            let node = (c & self.window_mask) << 1;
-            let mut len = len_lo.min(len_hi);
-            debug_assert!(
-                self.buf[pos_rel..pos_rel + len] == self.buf[cand_rel..cand_rel + len],
-                "tree prefix bound broken at pos {pos} cand {c}: claimed {len} (lo {len_lo} hi {len_hi}), end {}",
-                self.pushed_end()
-            );
-            #[cfg(feature = "enc-attr")]
-            crate::enc::attr::bump(&crate::enc::attr::FM_STEPS, 1);
-            if self.buf[pos_rel + len] == self.buf[cand_rel + len] {
-                len += 1 + self.compare(pos_rel + len + 1, cand_rel + len + 1, len_limit - len - 1);
-                if len > len_best {
-                    len_best = len;
-                    if let Some(o) = out.as_deref_mut() {
-                        o.push(len, (pos - c - 1) as u32);
-                    }
-                }
-                if len >= len_limit {
-                    self.son[lo_link] = self.son[node];
-                    self.son[hi_link] = self.son[node + 1];
-                    return;
-                }
-            }
-            if self.buf[cand_rel + len] < self.buf[pos_rel + len] {
-                // cand < pos: it and its smaller subtree hang on the low side;
-                // keep walking its larger child.
-                self.son[lo_link] = cand;
-                lo_link = node + 1;
-                cand = self.son[node + 1];
-                len_lo = len;
-            } else {
-                self.son[hi_link] = cand;
-                hi_link = node;
-                cand = self.son[node];
-                len_hi = len;
-            }
-        }
-        self.son[lo_link] = NO_POS;
-        self.son[hi_link] = NO_POS;
+        // Disjoint borrows: the window bytes and the link array are separate
+        // locals, so link stores never force the window to be re-read.
+        let walk = TreeWalk {
+            buf: &self.buf,
+            base: self.base,
+            mask: self.window_mask,
+            pos,
+            len_limit,
+            oldest: pos - cap,
+        };
+        walk.run(&mut self.son, cand, depth, out, len_best);
     }
 
     /// Match length at absolute `pos` against an earlier absolute candidate
     /// (`cand < pos`, held in the window), capped by the window end and the
     /// LZMA match-length maximum. This is the rep-candidate compare: fresh
     /// hash-chain candidates are compared inside [`MatchFinder::find`].
-    #[inline]
+    #[inline(always)]
     pub(crate) fn rep_len(&self, pos: usize, cand: usize) -> usize {
         if pos >= self.pushed_end() || pos < self.base || cand < self.base {
             return 0;
         }
         let max = (self.pushed_end() - pos).min(MAX_ENCODE_LEN);
-        let pos_rel = pos - self.base;
-        let cand_rel = cand - self.base;
-        let mut len = 0usize;
-        while len < max && self.buf[pos_rel + len] == self.buf[cand_rel + len] {
-            len += 1;
+        self.compare(pos - self.base, cand - self.base, max)
+    }
+
+    /// [`MatchFinder::rep_len`] capped at `cap` bytes: the same value as
+    /// `rep_len(pos, cand).min(cap)` without comparing past the cap (the
+    /// parser's probes only ever need lengths up to the nice length).
+    #[inline(always)]
+    pub(crate) fn rep_len_capped(&self, pos: usize, cand: usize, cap: usize) -> usize {
+        if pos >= self.pushed_end() || pos < self.base || cand < self.base {
+            return 0;
         }
-        len
+        let max = (self.pushed_end() - pos).min(MAX_ENCODE_LEN).min(cap);
+        self.compare(pos - self.base, cand - self.base, max)
     }
 
     /// Drop the window front up to (exclusive) absolute position `keep_from`.
@@ -674,7 +637,7 @@ impl MatchFinder {
     /// Longest equal prefix of `buf[pos_rel..]` vs `buf[cand_rel..]`, both
     /// window-relative, capped at `max_len` (LZMA allows the match to run
     /// past `cand`; the decoder's overlapping copy reproduces the bytes).
-    #[inline]
+    #[inline(always)]
     fn compare(&self, pos_rel: usize, cand_rel: usize, max_len: usize) -> usize {
         // Eight bytes per step: the first differing byte is the lowest set
         // byte of the little-endian xor. `cand_rel < pos_rel`, so bounding
@@ -695,6 +658,127 @@ impl MatchFinder {
             len += 1;
         }
         len
+    }
+}
+
+/// One tree insertion's fixed inputs (see [`MatchFinder::tree_walk`]):
+/// each visited node's string is compared from the shared prefix the two
+/// bounding subtrees guarantee (`min(len_lo, len_hi)`); the node then hangs
+/// off the new root's smaller or larger side and the walk continues into
+/// its opposite child. With `out`, every length beating `len_best` is
+/// recorded. A node equal to `pos` through `len_limit` takes its children
+/// over whole — the classic BT splice — so the tree stays a search tree at
+/// that precision.
+struct TreeWalk<'a> {
+    buf: &'a [u8],
+    base: usize,
+    mask: usize,
+    pos: usize,
+    len_limit: usize,
+    /// Oldest absolute position still reachable (dict and slot-ring bound).
+    oldest: usize,
+}
+
+impl TreeWalk<'_> {
+    #[inline]
+    fn run(
+        &self,
+        son: &mut [u32],
+        mut cand: u32,
+        depth: usize,
+        mut out: Option<&mut CoderMatches>,
+        mut len_best: usize,
+    ) {
+        let (buf, pos, len_limit) = (self.buf, self.pos, self.len_limit);
+        let oldest = self.oldest.max(self.base);
+        let pos_rel = pos - self.base;
+        // Both bounds the unchecked reads below rely on, checked once here:
+        // the current string has `len_limit` bytes in the window, and every
+        // node index `(c & mask) << 1 | 1` is inside `son`.
+        assert!(pos_rel + len_limit <= buf.len() && son.len() == (self.mask + 1) << 1);
+        let cur = buf[pos_rel..].as_ptr();
+        let slot = (pos & self.mask) << 1;
+        // Link slots still open on the new root's two sides.
+        let mut lo_link = slot; // receives nodes smaller than pos
+        let mut hi_link = slot + 1; // receives nodes larger than pos
+        let (mut len_lo, mut len_hi) = (0usize, 0usize);
+        let mut steps = depth + 1;
+        let son_ptr = son.as_mut_ptr();
+        // SAFETY (every `get`/`set` below): link indices are `slot`,
+        // `slot + 1`, `node` or `node + 1` with `slot`/`node` = `(x & mask)
+        // << 1`, all `< son.len()` by the assert above; byte offsets are
+        // `< len_limit` from `cur` (in bounds by the assert) or from `other`,
+        // which starts `pos - c > 0` bytes before `cur` (so `other + i <
+        // cur + i` stays inside `buf`), and `c >= oldest >= base` keeps it
+        // at or after the buffer start.
+        let get = |i: usize| unsafe { *son_ptr.add(i) };
+        let set = |i: usize, v: u32| unsafe { *son_ptr.add(i) = v };
+        let byte = |p: *const u8, i: usize| unsafe { *p.add(i) };
+        while cand != NO_POS && steps != 0 {
+            let c = cand as usize;
+            if c < oldest || c >= pos {
+                break;
+            }
+            steps -= 1;
+            let other = buf[c - self.base..].as_ptr();
+            let node = (c & self.mask) << 1;
+            let mut len = len_lo.min(len_hi);
+            let (child_lo, child_hi) = (get(node), get(node + 1));
+            debug_assert!(
+                buf[pos_rel..pos_rel + len] == buf[c - self.base..c - self.base + len],
+                "tree prefix bound broken at pos {pos} cand {c}: claimed {len} (lo {len_lo} hi {len_hi})"
+            );
+            #[cfg(feature = "enc-attr")]
+            crate::enc::attr::bump(&crate::enc::attr::FM_STEPS, 1);
+            if byte(other, len) == byte(cur, len) {
+                len += 1;
+                // Extend eight bytes at a time while a full word fits under
+                // the limit, then bytewise.
+                while len + 8 <= len_limit {
+                    // SAFETY: as above, `len + 8 <= len_limit`.
+                    let x = unsafe {
+                        (cur.add(len) as *const u64).read_unaligned()
+                            ^ (other.add(len) as *const u64).read_unaligned()
+                    };
+                    if x != 0 {
+                        len += (u64::from_le(x).trailing_zeros() / 8) as usize;
+                        break;
+                    }
+                    len += 8;
+                }
+                if len + 8 > len_limit {
+                    while len < len_limit && byte(other, len) == byte(cur, len) {
+                        len += 1;
+                    }
+                }
+                if len > len_best {
+                    len_best = len;
+                    if let Some(o) = out.as_deref_mut() {
+                        o.push(len, (pos - c - 1) as u32);
+                    }
+                }
+                if len >= len_limit {
+                    set(lo_link, child_lo);
+                    set(hi_link, child_hi);
+                    return;
+                }
+            }
+            if byte(other, len) < byte(cur, len) {
+                // cand < pos: it and its smaller subtree hang on the low side;
+                // keep walking its larger child.
+                set(lo_link, cand);
+                lo_link = node + 1;
+                cand = child_hi;
+                len_lo = len;
+            } else {
+                set(hi_link, cand);
+                hi_link = node;
+                cand = child_lo;
+                len_hi = len;
+            }
+        }
+        set(lo_link, NO_POS);
+        set(hi_link, NO_POS);
     }
 }
 

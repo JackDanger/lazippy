@@ -490,8 +490,22 @@ pub(crate) fn dist_state_for(len: usize) -> usize {
     }
 }
 
-/// The dist slot for a 0-based distance `d` (1-based distance minus one).
+/// The dist slot for a 0-based distance `d` (1-based distance minus one):
+/// below 4 the distance itself, else twice the top bit's index plus the
+/// bit under it.
+#[inline]
 pub(crate) fn dist_slot(d: u32) -> u32 {
+    if d < DIST_MODEL_START as u32 {
+        return d;
+    }
+    let top = 31 - d.leading_zeros();
+    (top << 1) | ((d >> (top - 1)) & 1)
+}
+
+/// The previous shift-cascade phrasing of [`dist_slot`], kept as the test
+/// oracle for the bit-scan form.
+#[cfg(test)]
+pub(crate) fn dist_slot_ref(d: u32) -> u32 {
     if d <= DIST_MODEL_START as u32 {
         return d;
     }
@@ -534,4 +548,28 @@ fn literal_sub_index(prev: u8, pos: usize, lp_mask: usize, lc_bits: u8) -> usize
     let low = (prev as u32 >> (8 - lc_bits as u32)) as usize;
     let high = (pos & lp_mask) << lc_bits;
     low + high
+}
+
+#[cfg(test)]
+mod dist_slot_tests {
+    use super::{dist_slot, dist_slot_ref};
+
+    /// The bit-scan slot equals the shift-cascade one everywhere it can be
+    /// asked (every distance below 2^21 plus the high range's edges).
+    #[test]
+    fn bit_scan_matches_reference() {
+        for d in 0..(1u32 << 21) {
+            assert_eq!(dist_slot(d), dist_slot_ref(d), "d {d}");
+        }
+        for shift in 21..32 {
+            for d in [
+                (1u32 << shift) - 1,
+                1u32 << shift,
+                (1u32 << shift) + 1,
+                u32::MAX,
+            ] {
+                assert_eq!(dist_slot(d), dist_slot_ref(d), "d {d}");
+            }
+        }
+    }
 }
