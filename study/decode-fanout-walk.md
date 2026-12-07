@@ -305,13 +305,13 @@ none built here:
    LZMA2 engine is what 7zippy's lzma2 folders run, and it gains nothing
    from this PR until it calls `decode_literal_fanout` & co. and walks a
    frame-local coder. Expected: the same ≈ +11% on those rows.
-2. **Ring-free dictionary for sized decodes**: `Dict` writes every
+2. **Ring-free dictionary for sized decodes** (built: `direct-output-and-gates.md`, shipped, +6.1% `.lzma` / +8.7% LZMA2 / +10.0% `7zippy t`): `Dict` writes every
    byte twice (ring + `out`). For `decode_exact` the output *is* the
    window. Copying matches inside `out` removes a store per byte and the
    ring math. That matters most where match bytes dominate (aozora 63/64
    output bytes come from matches). `Dict` is public API, so this needs
    an internal fast path, not a change to the type.
-3. **Per-symbol decision chain** (`is_match` → `is_rep*`): single-bit
+3. **Per-symbol decision chain** (`is_match` → `is_rep*`; the rep-gate fan-out was built and measured NO-GO in `direct-output-and-gates.md`): single-bit
    decisions with data-dependent branches. x-ray (17 rep + 16 short-rep
    symbols per 64 B) is the worst row. The fan-out has nothing to select
    there, because branch prediction already fans out the predicted
