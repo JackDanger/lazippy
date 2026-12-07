@@ -12,7 +12,10 @@ pub mod spec_attr;
 
 use engine::Engine;
 
+#[cfg_attr(not(feature = "ring-window"), allow(unused_imports))]
 use crate::decode::dict::Dict;
+#[cfg(not(feature = "ring-window"))]
+use crate::decode::dict::FlatWindow;
 use crate::error::{LazippyError, LazippyResult};
 use crate::range_coder::decoder::RangeDecoder;
 
@@ -75,6 +78,34 @@ pub fn decode_7z(
     )
 }
 
+/// Both window shapes over one sized raw LZMA body, for the window
+/// differential test: `(ring, flat)` results.
+#[cfg(test)]
+#[allow(clippy::type_complexity)]
+pub(crate) fn decode_sized_both(
+    input: &[u8],
+    lc: u32,
+    lp: u32,
+    pb: u32,
+    dict_size: u32,
+    n: usize,
+) -> (LazippyResult<Vec<u8>>, LazippyResult<Vec<u8>>) {
+    let run = |flat: bool| -> LazippyResult<Vec<u8>> {
+        let mut engine = Engine::new(lc, lp, pb)?;
+        let mut rc = RangeDecoder::new(input)?;
+        let mut out = Vec::with_capacity(n.saturating_add(dict::SYMBOL_ROOM));
+        if flat {
+            let mut win = dict::FlatWindow::new(&mut out, dict_size.max(4096) as usize);
+            engine.decode_exact_in(&mut rc, &mut win, n)?;
+        } else {
+            let mut d = Dict::new(dict_size.max(4096) as usize);
+            engine.decode_exact(&mut rc, &mut d, &mut out, n)?;
+        }
+        Ok(out)
+    };
+    (run(false), run(true))
+}
+
 /// Decompress raw LZMA data (no header) using explicit LZMA parameters and a
 /// known output length.
 fn decode_sized(
@@ -88,9 +119,21 @@ fn decode_sized(
     validate_dict_size(dict_size)?;
     let mut engine = Engine::new(lc, lp, pb)?;
     let mut rc = RangeDecoder::new(input)?;
-    let mut dict = Dict::new(dict_size.max(4096) as usize);
-    let mut out = Vec::with_capacity(uncompressed_size);
-    engine.decode_exact(&mut rc, &mut dict, &mut out, uncompressed_size)?;
+    // `+ SYMBOL_ROOM`: the output-backed window keeps that much spare
+    // capacity at every symbol boundary; sizing for it up front means the
+    // last symbols never trigger a whole-output reallocation.
+    let mut out = Vec::with_capacity(uncompressed_size.saturating_add(dict::SYMBOL_ROOM));
+    #[cfg(not(feature = "ring-window"))]
+    {
+        // The output is the window: every byte written once, no ring.
+        let mut win = FlatWindow::new(&mut out, dict_size.max(4096) as usize);
+        engine.decode_exact_in(&mut rc, &mut win, uncompressed_size)?;
+    }
+    #[cfg(feature = "ring-window")]
+    {
+        let mut dict = Dict::new(dict_size.max(4096) as usize);
+        engine.decode_exact(&mut rc, &mut dict, &mut out, uncompressed_size)?;
+    }
     Ok(out)
 }
 
@@ -106,9 +149,17 @@ fn decode_unsized(
     validate_dict_size(dict_size)?;
     let mut engine = Engine::new(lc, lp, pb)?;
     let mut rc = RangeDecoder::new(input)?;
-    let mut dict = Dict::new(dict_size.max(4096) as usize);
     let mut out = Vec::new();
-    engine.decode_to_marker(&mut rc, &mut dict, &mut out, UNSIZED_OUTPUT_CAP)?;
+    #[cfg(not(feature = "ring-window"))]
+    {
+        let mut win = FlatWindow::new(&mut out, dict_size.max(4096) as usize);
+        engine.decode_to_marker_in(&mut rc, &mut win, UNSIZED_OUTPUT_CAP)?;
+    }
+    #[cfg(feature = "ring-window")]
+    {
+        let mut dict = Dict::new(dict_size.max(4096) as usize);
+        engine.decode_to_marker(&mut rc, &mut dict, &mut out, UNSIZED_OUTPUT_CAP)?;
+    }
     Ok(out)
 }
 
