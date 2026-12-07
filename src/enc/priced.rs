@@ -38,7 +38,7 @@ const REPS: usize = 4;
 /// The priced window: how far ahead of the current position the parser may
 /// reason (capped by both arrival and this constant, as the reference's
 /// costs model does).
-const WINDOW_CAP: usize = 4096;
+pub(crate) const WINDOW_CAP: usize = 4096;
 /// Price of an unpriced choice — larger than any real symbol recipe.
 const INFINITY_PRICE: u32 = 1 << 30;
 /// Cache refresh shapes: the length tables reprice after 32 coded symbols
@@ -210,10 +210,21 @@ pub(crate) struct OptimalParser {
     last_symbol: Option<(usize, i32, usize)>,
 }
 
+/// The tier's default walk budget in binary-tree steps (the BT4-class cut
+/// value 7-Zip uses at `-mx5`: `16 + nice/2` with its nice of 32). On the
+/// 2026-12-06 census, depth 32 and the old 4×nice (384) default coded
+/// within 0.01% of each other while 32 walked faster.
+pub(crate) const TREE_DEPTH_DEFAULT: usize = 32;
+
 impl OptimalParser {
+    /// The match-finder walk depth this tier searches with.
+    pub(crate) fn mf_depth(&self) -> usize {
+        self.mf_depth
+    }
+
     /// Build the tier. `nice_len` caps at the LZMA match-length range;
     /// `mf_depth` is the chain-walk depth every search of this tier uses
-    /// (0 = the tier default, 4× the nice-length walk). `pos_states` is
+    /// (0 = the tier default, [`TREE_DEPTH_DEFAULT`] tree steps). `pos_states` is
     /// the drive's pos_state row count (`1 << pb`); it indexes every
     /// length-price row, so rows beyond it would be dead.
     pub(crate) fn new(nice_len: usize, mf_depth: usize, pos_states: usize) -> Self {
@@ -235,7 +246,7 @@ impl OptimalParser {
             align_counter: 0,
             matches: CoderMatches::new(),
             mf_depth: if mf_depth == 0 {
-                4 * nice_len
+                TREE_DEPTH_DEFAULT
             } else {
                 mf_depth
             },

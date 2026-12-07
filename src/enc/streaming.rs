@@ -40,9 +40,9 @@
 //! by building a fresh encoder, and output-size bookkeeping stays with the
 //! caller (chunk headers carry it).
 
-use crate::enc::engine::{Engine, MATCH_LEN_MIN, REPS};
-use crate::enc::mf::MatchFinder;
-use crate::enc::priced::OptimalParser;
+use crate::enc::engine::{Engine, MATCH_LEN_MIN, MAX_ENCODE_LEN, REPS};
+use crate::enc::mf::{CoderMatches, MatchFinder};
+use crate::enc::priced::{OptimalParser, WINDOW_CAP};
 use crate::error::{LazippyError, LazippyResult};
 use crate::range_coder::encoder::RangeEncoder;
 
@@ -51,6 +51,19 @@ use crate::range_coder::encoder::RangeEncoder;
 /// three bytes of a push wait for the next one (or for the finish) instead
 /// of forcing a literal too early.
 const TAIL_LOOKAHEAD: usize = 3;
+
+/// The priced tier's mid-stream hold-back. Its match finder runs in
+/// binary-tree mode, whose trees stay search trees only if every insertion
+/// compares through the full nice length: a node inserted against a
+/// truncated window end splices out equal-so-far neighbours at the shorter
+/// precision, and a later full-precision walk would then trust a shared
+/// prefix that is not there (a false match — the 2026-12-06 smoke fuzz
+/// caught it). A priced window walks (and inserts) up to `WINDOW_CAP`
+/// positions past the drive position, each needing `MAX_ENCODE_LEN` bytes
+/// after it, so holding back their sum keeps every mid-stream insertion at
+/// full precision; only the final flush (where limits only shrink) runs
+/// short.
+const PRICED_TAIL_LOOKAHEAD: usize = WINDOW_CAP + MAX_ENCODE_LEN + 1;
 
 /// One finished LZMA1 sub-stream: `unpacked` input bytes coded into the
 /// `packed` range-coder bytes. LZMA2 chunk headers carry both; every LZMA2
@@ -66,8 +79,42 @@ pub struct SubStream {
 /// How the drive picks each symbol: the greedy leaderboard (default) or the
 /// opt-in priced parse (see [`StreamingLzmaEncoder::with_optimal_parse`]).
 enum ParseTier {
-    Greedy,
+    Greedy(Box<LazyGreedy>),
     Priced(Box<OptimalParser>),
+}
+
+/// The greedy tier's candidate buffers: the list at the position being
+/// decided, and the one-step look-ahead list at `pos + 1` (kept so a
+/// deferred literal does not walk the same position twice).
+struct LazyGreedy {
+    cur: CoderMatches,
+    ahead: CoderMatches,
+    /// `(pos, pushed_end)` the `ahead` list was walked at; a push changes
+    /// the reachable length, so the key carries the window end too.
+    ahead_key: Option<(usize, usize)>,
+}
+
+impl LazyGreedy {
+    fn new() -> Box<Self> {
+        Box::new(Self {
+            cur: CoderMatches::new(),
+            ahead: CoderMatches::new(),
+            ahead_key: None,
+        })
+    }
+}
+
+/// The greedy tier drops 3-byte fresh matches at or past this 0-based
+/// distance (measured on Silesia: 1024 beat 256/4096/16384/65536/never;
+/// x-ray −1.3%, every member smaller than never-dropping).
+const FAR_LEN3_DIST: u32 = 1 << 10;
+
+/// `true` when the match at `big` is so much farther than the one at
+/// `small` that one byte of length is not worth the extra distance bits
+/// (a 128× ratio, the classic fast-parse threshold).
+#[inline]
+fn far_worse(small: u32, big: u32) -> bool {
+    (big >> 7) > small
 }
 
 /// One decided symbol, ready for the engine's encode call.
@@ -144,7 +191,7 @@ impl StreamingLzmaEncoder {
             mf: MatchFinder::new(dict_size as usize, nice_len, depth),
             engine,
             rc: RangeEncoder::new(),
-            tier: ParseTier::Greedy,
+            tier: ParseTier::Greedy(LazyGreedy::new()),
             region_start: 0,
             lc,
             lp,
@@ -165,19 +212,18 @@ impl StreamingLzmaEncoder {
     /// greedy tier stays the constructor default; this knob is for A/B runs
     /// and opt-in callers (`encode_lzma_raw_optimal`).
     ///
-    /// `depth` is the tier's match-finder chain-walk depth per position
-    /// (0 = the tier default of 4× the nice-length walk). Call before the
+    /// `depth` is the tier's match-finder walk budget per position (0 = the
+    /// tier default of 32 binary-tree steps): the tier switches the match
+    /// finder to binary-tree mode (BT4 class). Call before the
     /// first push; safe, but pointless, after — a pending priced chain (if
     /// one existed) is discarded.
     pub fn with_optimal_parse(mut self, depth: usize) -> Self {
         // The tier's price rows hold exactly the pos-states the drive can
         // code at (`1 << pb`); rows beyond that would only ever be
         // initialized by refresh and never read.
-        self.tier = ParseTier::Priced(Box::new(OptimalParser::new(
-            self.nice_len,
-            depth,
-            1usize << self.pb,
-        )));
+        let parser = OptimalParser::new(self.nice_len, depth, 1usize << self.pb);
+        self.mf.enable_tree(parser.mf_depth());
+        self.tier = ParseTier::Priced(Box::new(parser));
         self
     }
 
@@ -316,7 +362,11 @@ impl StreamingLzmaEncoder {
         let limit = if tail {
             end
         } else {
-            end.saturating_sub(TAIL_LOOKAHEAD)
+            let hold = match self.tier {
+                ParseTier::Greedy(_) => TAIL_LOOKAHEAD,
+                ParseTier::Priced(_) => PRICED_TAIL_LOOKAHEAD,
+            };
+            end.saturating_sub(hold)
         };
 
         while self.encode_pos() < limit {
@@ -347,51 +397,12 @@ impl StreamingLzmaEncoder {
 
             // Decide this position's symbol through the tier in charge.
             let decision = match &mut self.tier {
-                ParseTier::Greedy => {
-                    // Fresh longest match from the hash chains…
-                    let new_match = self.mf.find(pos);
-
-                    // …versus the best match against the four recent distances.
-                    let mut best_rep = usize::MAX;
-                    let mut best_rep_len = 0usize;
-                    for (i, &r) in self.engine.reps().iter().enumerate() {
-                        let r = r as usize;
-                        if r < pos {
-                            let len = self.mf.rep_len(pos, pos - r - 1);
-                            if len >= MATCH_LEN_MIN && len > best_rep_len {
-                                best_rep_len = len;
-                                best_rep = i;
-                            }
-                        }
+                ParseTier::Greedy(lazy) => {
+                    let d = greedy_decision(lazy, &mut self.mf, &self.engine, pos, self.nice_len);
+                    if self.trace {
+                        eprintln!("[enc] pos {pos} greedy {:?}", DecisionTrace(&d));
                     }
-
-                    if best_rep_len > 0 && best_rep_len >= new_match.map_or(0, |(l, _)| l) {
-                        if self.trace {
-                            eprintln!("[enc] pos {pos} rep{best_rep} len {best_rep_len}");
-                        }
-                        Decision::LongRep {
-                            rep: best_rep,
-                            len: best_rep_len,
-                        }
-                    } else if let Some((len, d)) = new_match {
-                        if self.trace {
-                            eprintln!("[enc] pos {pos} match d {d} len {len}");
-                        }
-                        Decision::Match { d, len }
-                    } else {
-                        let rep0 = self.engine.reps()[0] as usize;
-                        if rep0 < pos && self.mf.byte_at(pos) == self.mf.byte_at(pos - rep0 - 1) {
-                            if self.trace {
-                                eprintln!("[enc] pos {pos} short rep");
-                            }
-                            Decision::ShortRep
-                        } else {
-                            if self.trace {
-                                eprintln!("[enc] pos {pos} literal {:x}", self.mf.byte_at(pos));
-                            }
-                            Decision::Literal
-                        }
-                    }
+                    d
                 }
                 ParseTier::Priced(parser) => {
                     let (len, back) = parser.next_symbol(pos, &mut self.mf, &self.engine);
@@ -441,6 +452,12 @@ impl StreamingLzmaEncoder {
                         .encode_rep_match(&mut self.rc, rep, len, pos_state);
                 }
                 Decision::Match { d, len } => {
+                    debug_assert!(
+                        (0..len).all(|i| self.mf.byte_at(pos + i)
+                            == self.mf.byte_at(pos + i - d as usize - 1)),
+                        "false match at {pos}: d {d} len {len} (real {})",
+                        self.mf.rep_len(pos, pos - d as usize - 1)
+                    );
                     self.engine.encode_match(&mut self.rc, d, len, pos_state);
                 }
             }
@@ -466,6 +483,155 @@ impl StreamingLzmaEncoder {
         self.rc = RangeEncoder::new();
         self.region_start = self.encode_pos();
         Some(SubStream { unpacked, packed })
+    }
+}
+
+/// Trace formatting for a [`Decision`] (`LAZIPPY_TRACE`).
+struct DecisionTrace<'a>(&'a Decision);
+
+impl std::fmt::Debug for DecisionTrace<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            Decision::Literal => write!(f, "literal"),
+            Decision::ShortRep => write!(f, "short rep"),
+            Decision::LongRep { rep, len } => write!(f, "rep{rep} len {len}"),
+            Decision::Match { d, len } => write!(f, "match d {d} len {len}"),
+        }
+    }
+}
+
+/// Longest rep match at `pos` over the engine's four recent distances
+/// (`(len, rep)`, len 0 when none reaches [`MATCH_LEN_MIN`]).
+#[inline]
+fn best_rep_at(mf: &MatchFinder, reps: &[u32; REPS], pos: usize) -> (usize, usize) {
+    let (mut best_len, mut best) = (0usize, 0usize);
+    for (i, &r) in reps.iter().enumerate() {
+        let r = r as usize;
+        if r < pos {
+            let len = mf.rep_len(pos, pos - r - 1);
+            if len >= MATCH_LEN_MIN && len > best_len {
+                best_len = len;
+                best = i;
+            }
+        }
+    }
+    (best_len, best)
+}
+
+/// The greedy tier's decision at `pos`: the longest fresh match versus the
+/// best rep, with two cheap price proxies on top of plain longest-match:
+///
+/// - **pair trim** — when the candidate one byte shorter sits at a far
+///   nearer distance (≥128× nearer), take it: a length byte costs less than
+///   the distance bits it saves;
+/// - **one-step look-ahead** — if the match starting one byte later is
+///   longer (or as long and nearer), code a literal now and let the next
+///   step take it.
+///
+/// Rep matches win near-ties against a fresh match (they skip the distance
+/// coder). This is the fast-parse rule set of the LZMA family's
+/// non-optimal mode, phrased over this crate's candidate lists; the bytes
+/// it picks are always true matches, so the decode side is unaffected.
+fn greedy_decision(
+    lazy: &mut LazyGreedy,
+    mf: &mut MatchFinder,
+    engine: &Engine,
+    pos: usize,
+    nice_len: usize,
+) -> Decision {
+    let end = mf.pushed_end();
+    let depth = mf.depth();
+    if lazy.ahead_key == Some((pos, end)) {
+        std::mem::swap(&mut lazy.cur, &mut lazy.ahead);
+    } else {
+        mf.find_matches(pos, depth, &mut lazy.cur);
+    }
+    lazy.ahead_key = None;
+
+    let reps = engine.reps();
+    let (rep_len, rep_idx) = best_rep_at(mf, &reps, pos);
+    if rep_len >= nice_len {
+        return Decision::LongRep {
+            rep: rep_idx,
+            len: rep_len,
+        };
+    }
+
+    let cur = &lazy.cur;
+    let (mut main_len, mut main_d) = cur.longest().unwrap_or((0, 0));
+    if main_len >= nice_len {
+        return Decision::Match {
+            d: main_d,
+            len: main_len,
+        };
+    }
+    if main_len >= MATCH_LEN_MIN {
+        let mut i = cur.count - 1;
+        while i > 0
+            && cur.lens[i - 1] as usize + 1 == main_len
+            && far_worse(cur.dists[i - 1], main_d)
+        {
+            i -= 1;
+            main_len -= 1;
+            main_d = cur.dists[i];
+        }
+        if main_len == MATCH_LEN_MIN && main_d >= 0x80 {
+            main_len = 0;
+        }
+        // A 3-byte match this far back spends more distance bits than the
+        // three literals it replaces usually cost.
+        if main_len == 3 && main_d >= FAR_LEN3_DIST {
+            main_len = 0;
+        }
+    }
+
+    if rep_len >= MATCH_LEN_MIN
+        && (rep_len + 1 >= main_len
+            || (rep_len + 2 >= main_len && main_d >= 1 << 9)
+            || (rep_len + 3 >= main_len && main_d >= 1 << 15))
+    {
+        return Decision::LongRep {
+            rep: rep_idx,
+            len: rep_len,
+        };
+    }
+
+    if main_len < MATCH_LEN_MIN || end - pos <= MATCH_LEN_MIN {
+        let rep0 = reps[0] as usize;
+        return if rep0 < pos && mf.byte_at(pos) == mf.byte_at(pos - rep0 - 1) {
+            Decision::ShortRep
+        } else {
+            Decision::Literal
+        };
+    }
+
+    // One-step look-ahead: walk pos + 1 (inserting pos first) and defer to a
+    // literal when the later start is the better match.
+    mf.insert_up_to(pos + 1);
+    mf.find_matches(pos + 1, depth, &mut lazy.ahead);
+    lazy.ahead_key = Some((pos + 1, end));
+    if let Some((next_len, next_d)) = lazy.ahead.longest() {
+        if (next_len >= main_len && next_d < main_d)
+            || (next_len == main_len + 1 && !far_worse(main_d, next_d))
+            || next_len > main_len + 1
+            || (next_len + 1 >= main_len && main_len >= 3 && far_worse(next_d, main_d))
+        {
+            return Decision::Literal;
+        }
+    }
+    // A rep at pos + 1 nearly as long as this match is the cheaper start.
+    for &r in reps.iter() {
+        let r = r as usize;
+        if r <= pos {
+            let len = mf.rep_len(pos + 1, pos - r);
+            if len >= MATCH_LEN_MIN && len + 1 >= main_len {
+                return Decision::Literal;
+            }
+        }
+    }
+    Decision::Match {
+        d: main_d,
+        len: main_len,
     }
 }
 
@@ -551,7 +717,15 @@ mod tests {
             let input = sample(name);
             for &(lc, lp, pb, dict) in &CONFIGS {
                 let (want_props, want) = encode_lzma_raw(&input, lc, lp, pb, dict, false).unwrap();
-                let mut enc = StreamingLzmaEncoder::new(lc, lp, pb, dict, 96, 96).unwrap();
+                let mut enc = StreamingLzmaEncoder::new(
+                    lc,
+                    lp,
+                    pb,
+                    dict,
+                    crate::enc::NICE_LEN,
+                    crate::enc::CHAIN_DEPTH,
+                )
+                .unwrap();
                 assert!(
                     enc.push_input(&input).is_empty(),
                     "unlimited budgets must not cut regions"
