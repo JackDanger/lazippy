@@ -89,17 +89,20 @@ fn update_short_rep_state(state: u8) -> u8 {
 /// `back_prev`), its accumulated cost, and the coder state it leaves behind.
 #[derive(Clone)]
 struct Optimum {
-    state: u8,
-    reps: [u32; REPS],
+    // Hot fields first; window indices are `u32` (the window is at most
+    // `WINDOW_CAP + MATCH_LEN_MAX` long) so an entry stays at 40 bytes —
+    // the per-length price sweeps walk this array.
     price: u32,
-    opt_prev: usize,
     back_prev: i32,
+    back_prev2: i32,
+    opt_prev: u32,
+    opt_prev2: u32,
+    reps: [u32; REPS],
+    state: u8,
     /// The chain reached this position through a one-byte literal on the way
     /// (multi-symbol stitches store their path across the intermediate node).
     prev1_is_literal: bool,
     has_prev2: bool,
-    opt_prev2: usize,
-    back_prev2: i32,
 }
 
 impl Default for Optimum {
@@ -124,7 +127,7 @@ impl Optimum {
     /// `back - REPS`).
     fn set1(&mut self, price: u32, from: usize, back: i32) {
         self.price = price;
-        self.opt_prev = from;
+        self.opt_prev = from as u32;
         self.back_prev = back;
         self.prev1_is_literal = false;
     }
@@ -133,7 +136,7 @@ impl Optimum {
     /// `from` and reaching here; the rep0 is decision `back`.
     fn set2(&mut self, price: u32, from: usize, back: i32) {
         self.price = price;
-        self.opt_prev = from + 1;
+        self.opt_prev = (from + 1) as u32;
         self.back_prev = back;
         self.prev1_is_literal = true;
         self.has_prev2 = false;
@@ -144,11 +147,11 @@ impl Optimum {
     /// leaving `from` and reaching here.
     fn set3(&mut self, price: u32, from: usize, back2: i32, len2: usize, back: i32) {
         self.price = price;
-        self.opt_prev = from + len2 + 1;
+        self.opt_prev = (from + len2 + 1) as u32;
         self.back_prev = back;
         self.prev1_is_literal = true;
         self.has_prev2 = true;
-        self.opt_prev2 = from;
+        self.opt_prev2 = from as u32;
         self.back_prev2 = back2;
     }
 
@@ -289,7 +292,7 @@ impl OptimalParser {
         // Replay pending decisions first — no pricing until the chain runs
         // dry.
         if self.opt_cur < self.opt_end {
-            let len = self.opts[self.opt_cur].opt_prev - self.opt_cur;
+            let len = self.opts[self.opt_cur].opt_prev as usize - self.opt_cur;
             let back = self.opts[self.opt_cur + len].back_prev;
             self.last_symbol = Some((len, back, engine.pos_state()));
             self.opt_cur += len;
@@ -452,6 +455,8 @@ impl OptimalParser {
         } {
             let p = pos + self.opt_cur;
             mf.insert_up_to(p);
+            #[cfg(feature = "enc-attr")]
+            crate::enc::attr::bump(&crate::enc::attr::P_WALK, 1);
             mf.find_matches(p, self.mf_depth, &mut self.matches);
             if self.matches.count > 0
                 && self.matches.lens[self.matches.count - 1] as usize >= self.nice_len
@@ -543,6 +548,7 @@ impl OptimalParser {
     /// Distance price for a normal match of `len` at distance `d`, from the
     /// cached tables (far distances ride their dist-slot price plus the align
     /// tree; the slot prices carry the direct-bits cost).
+    #[inline]
     fn full_dist_price(&self, d: u32, len: usize) -> u32 {
         let dist_state = dist_state_for(len);
         if (d as usize) < 128 {
@@ -563,6 +569,8 @@ impl OptimalParser {
         state: u8,
         pos_state: usize,
     ) -> u32 {
+        #[cfg(feature = "enc-attr")]
+        crate::enc::attr::bump(&crate::enc::attr::P_TWO, 1);
         let any_match = engine.get_any_match_price(state, pos_state);
         let any_rep = engine.get_any_rep_price(any_match, state);
         let long_rep = engine.get_long_rep_price(any_rep, rep, state, pos_state);
@@ -681,7 +689,7 @@ impl OptimalParser {
     /// the modeled reality rather than the engine's (which still encodes the
     /// window's *first* symbol).
     fn update_opt_state_and_reps(&mut self) {
-        let mut opt_prev = self.opts[self.opt_cur].opt_prev;
+        let mut opt_prev = self.opts[self.opt_cur].opt_prev as usize;
         debug_assert!(opt_prev < self.opt_cur);
         // Read the node's chain facts up front, work in values, write back
         // once at the end.
@@ -690,7 +698,7 @@ impl OptimalParser {
             (
                 cur.prev1_is_literal,
                 cur.has_prev2,
-                cur.opt_prev2,
+                cur.opt_prev2 as usize,
                 cur.back_prev,
                 cur.back_prev2,
             )
@@ -774,30 +782,30 @@ impl OptimalParser {
     /// at the destination node). Returns the first symbol's length.
     fn convert_opts(&mut self) -> usize {
         self.opt_end = self.opt_cur;
-        let mut opt_prev = self.opts[self.opt_cur].opt_prev;
+        let mut opt_prev = self.opts[self.opt_cur].opt_prev as usize;
         loop {
             let opt_index = self.opt_cur;
             if self.opts[opt_index].prev1_is_literal {
-                self.opts[opt_prev].opt_prev = self.opt_cur;
+                self.opts[opt_prev].opt_prev = self.opt_cur as u32;
                 self.opts[opt_prev].back_prev = -1;
                 self.opt_cur = opt_prev;
                 opt_prev -= 1;
                 if self.opts[opt_index].has_prev2 {
-                    self.opts[opt_prev].opt_prev = opt_prev + 1;
+                    self.opts[opt_prev].opt_prev = (opt_prev + 1) as u32;
                     self.opts[opt_prev].back_prev = self.opts[opt_index].back_prev2;
                     self.opt_cur = opt_prev;
-                    opt_prev = self.opts[opt_index].opt_prev2;
+                    opt_prev = self.opts[opt_index].opt_prev2 as usize;
                 }
             }
-            let temp = self.opts[opt_prev].opt_prev;
-            self.opts[opt_prev].opt_prev = self.opt_cur;
+            let temp = self.opts[opt_prev].opt_prev as usize;
+            self.opts[opt_prev].opt_prev = self.opt_cur as u32;
             self.opt_cur = opt_prev;
             opt_prev = temp;
             if self.opt_cur == 0 {
                 break;
             }
         }
-        self.opt_cur = self.opts[0].opt_prev;
+        self.opt_cur = self.opts[0].opt_prev as usize;
         self.opt_cur
     }
 
@@ -820,25 +828,29 @@ impl OptimalParser {
             false => None,
         };
 
-        // Try a literal.
-        let literal_price = cur.price
-            + engine.get_literal_decision_price(cur.state, pos_state)
-            + self.literal_tree_price(
-                engine,
-                cur.state,
-                pos,
-                mf.prev_byte(pos),
-                cur_byte,
-                match_byte,
-            );
-        if literal_price < self.opts[self.opt_cur + 1].price {
-            self.opts[self.opt_cur + 1].set1(literal_price, self.opt_cur, -1);
-            next_is_byte = true;
+        // Try a literal. Its tree price is only needed when the literal can
+        // still win (the decision bit alone must stay under the next
+        // position's price — every tree edge costs > 0) or when the
+        // literal + rep0 recipe below reuses it; otherwise skip the
+        // eight-edge walk (7-Zip's `litPrice = 0` prune, kept byte-exact).
+        let literal_base = cur.price + engine.get_literal_decision_price(cur.state, pos_state);
+        let prev_byte = mf.prev_byte(pos);
+        let mut literal_price = None;
+        if literal_base < self.opts[self.opt_cur + 1].price {
+            #[cfg(feature = "enc-attr")]
+            crate::enc::attr::bump(&crate::enc::attr::P_LIT, 1);
+            let price = literal_base
+                + self.literal_tree_price(engine, cur.state, pos, prev_byte, cur_byte, match_byte);
+            literal_price = Some(price);
+            if price < self.opts[self.opt_cur + 1].price {
+                self.opts[self.opt_cur + 1].set1(price, self.opt_cur, -1);
+                next_is_byte = true;
+            }
         }
 
         // Try a short rep over it.
         if match_byte == Some(cur_byte)
-            && (self.opts[self.opt_cur + 1].opt_prev == self.opt_cur
+            && (self.opts[self.opt_cur + 1].opt_prev as usize == self.opt_cur
                 || self.opts[self.opt_cur + 1].back_prev != 0)
         {
             let short_rep_price = engine.get_short_rep_price(any_rep_price, cur.state, pos_state);
@@ -852,12 +864,18 @@ impl OptimalParser {
         if !next_is_byte && match_byte != Some(cur_byte) && avail > MATCH_LEN_MIN {
             let len2_limit = self.nice_len.min(avail - 1);
             let len2 = match rep0 < pos {
-                true => mf.rep_len(pos + 1, pos - rep0 - 1 + 1).min(len2_limit),
+                true => mf.rep_len_capped(pos + 1, pos - rep0 - 1 + 1, len2_limit),
                 false => 0,
             };
             if len2 >= MATCH_LEN_MIN {
                 let next_state = update_literal_state(cur.state);
                 let next_pos_state = engine.pos_state_at(pos as u64 + 1);
+                let literal_price = literal_price.unwrap_or_else(|| {
+                    literal_base
+                        + self.literal_tree_price(
+                            engine, cur.state, pos, prev_byte, cur_byte, match_byte,
+                        )
+                });
                 let price = literal_price
                     + self.long_rep_and_len_price(engine, 0, len2, next_state, next_pos_state);
                 let i = self.opt_cur + 1 + len2;
@@ -889,7 +907,7 @@ impl OptimalParser {
         for rep in 0..REPS {
             let d = cur.reps[rep] as usize;
             let len = if d < pos {
-                mf.rep_len(pos, pos - d - 1).min(len_limit)
+                mf.rep_len_capped(pos, pos - d - 1, len_limit)
             } else {
                 0
             };
@@ -903,6 +921,8 @@ impl OptimalParser {
                 engine.get_long_rep_price(any_rep_price, rep, cur.state, pos_state);
 
             for i_len in (MATCH_LEN_MIN..=len).rev() {
+                #[cfg(feature = "enc-attr")]
+                crate::enc::attr::bump(&crate::enc::attr::P_REP, 1);
                 debug_assert!(i_len - MATCH_LEN_MIN < self.len_prices_span);
                 let price = long_rep_price + self.rep_len_prices[pos_state][i_len - MATCH_LEN_MIN];
                 if price < self.opts[self.opt_cur + i_len].price {
@@ -918,9 +938,7 @@ impl OptimalParser {
             // one literal later.
             let len2_limit = self.nice_len.min(avail.saturating_sub(len + 1));
             if len2_limit > 0 && d < pos {
-                let len2 = mf
-                    .rep_len(pos + len + 1, pos - d - 1 + len + 1)
-                    .min(len2_limit);
+                let len2 = mf.rep_len_capped(pos + len + 1, pos - d - 1 + len + 1, len2_limit);
                 if len2 >= MATCH_LEN_MIN {
                     debug_assert!(len - MATCH_LEN_MIN < self.len_prices_span);
                     let mut price =
@@ -1005,6 +1023,8 @@ impl OptimalParser {
         loop {
             let dist = self.matches.dists[entry];
 
+            #[cfg(feature = "enc-attr")]
+            crate::enc::attr::bump(&crate::enc::attr::P_NORM, 1);
             // The match itself at this length (its distance may cover a run
             // of lengths below the next one).
             debug_assert!(len - MATCH_LEN_MIN < self.len_prices_span);
@@ -1028,9 +1048,9 @@ impl OptimalParser {
             // the zero-guard the reference's get_match_len2 carries.)
             let len2_limit = self.nice_len.min(avail.saturating_sub(len + 1));
             let len2 = match (dist as usize) < pos && len2_limit > 0 {
-                true => mf
-                    .rep_len(pos + len + 1, pos - dist as usize - 1 + len + 1)
-                    .min(len2_limit),
+                true => {
+                    mf.rep_len_capped(pos + len + 1, pos - dist as usize - 1 + len + 1, len2_limit)
+                }
                 false => 0,
             };
             if len2 >= MATCH_LEN_MIN {

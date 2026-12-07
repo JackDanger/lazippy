@@ -19,7 +19,7 @@ sit at ~0.1-0.3 ns/hit in both engines).
 Encode bench: superseded by the 2026-12-06 encode census below — production
 greedy now runs at 0.50× of `7zz -mx5`'s Silesia wall (was 0.75×, with sao at
 1.50×) at 1.084× its size (was 1.151×); the priced tier reaches 0.983× of
-7zz's size at 1.72× its wall.
+7zz's size at 1.45× its wall (2026-12-07; was 1.60×).
 
 **Priced (optimal-parse) tier, 2026-12-01 (`feat/priced-parse`):** opt-in via
 `with_optimal_parse(depth)` on the streaming encoder or
@@ -192,6 +192,81 @@ Also found: on `json_repeat` (a counter in a fixed template) the lazy
 greedy tier beats the priced one (973 vs 1 103 B; 7zz: 2 582 B) — a priced
 parser weakness on very short-period text, recorded in
 `priced_parse_beats_greedy_where_it_can`.
+
+## Priced-tier wall, 2026-12-07 (follow-up; study: `study/encode-priced-wall.md`)
+
+**Result:** priced tier **1.60× → 1.45×** of 7zz's Silesia wall, with the
+output **byte-identical** to `main` (size stays **0.983×** of 7zz). Every
+member got faster (0.82–0.97× of `main`'s wall). It still sits above 7zz
+on every member, so the both-axes rule is **not met yet**.
+
+**What the levers measured.** The tree finder is not the wall.
+- Its step count matches 7-Zip's BT4: tree steps/B, ours vs twin, are
+  dickens 8.04 / 8.03 and sao 3.54 / 3.55.
+- Its cycles are within 4–7% of the C finder on dickens and sao (829 vs
+  796, 667 vs 625 cyc/B).
+- Secondary-hash screening and SIMD screening do not apply to a binary-tree
+  walk: there is no candidate list, and every compare re-links a node. The
+  nearest analogue, child prefetch one step ahead, measured +10–30% and was
+  reverted.
+
+The wall is the **parser**, at ~2× the twin's cycles per pricing event
+(parse+emit dickens 389 vs 198 cyc/B, sao 337 vs 155, mr 296 vs 152). Its
+event counts match `GetOptimum`'s on dickens, sao and mr. On xml and nci
+nice 96 multiplies them 2–8×, and that same nice buys those members'
+0.915× / 0.829× sizes.
+
+**Price-table churn vs walk:** table refresh is 12–60 Ir/B of the
+parser's ~1,160 on dickens; the rest is per-candidate pricing. 7-Zip's
+batching cadence (per 64 matches / 64 reps) saves ≈3% wall but grows
+Silesia +0.021%, so it did not ship.
+
+Instruction rows (Ir per input byte, 2 MiB slices, `main` → new / twin):
+finder dickens 1239 → 947 / 712, sao 807 → 736 / 565, xml 1197 → 923 / 602,
+mr 1342 → 1005 / 714; parse+price dickens 1257 → 1159 / 440, sao 1039 → 983
+/ 189, xml 1402 → 1110 / 171, mr 1039 → 943 / 293.
+
+**Shipped (byte-identical):**
+- the tree walk over disjoint borrows with unchecked indexing (asserts up
+  front, prefix bound kept as a `debug_assert`);
+- head probes capped at nice;
+- inlined and capped rep probes;
+- bit-scan `dist_slot`, with the old cascade kept as its test oracle;
+- `Optimum` compacted from 56 to 40 B;
+- the literal-tree prune (0.98 → 0.44 literal pricings/B; the twin does
+  0.35).
+
+Walls (ms, median-of-2, interleaved per member on one pinned core; 7zz
+size = archive − 122 B):
+
+| member | 7zz size | 7zz ms | priced `main` ms (×7zz) | **priced new** ms (×7zz) | new/main | priced size (×7zz, identical before/after) | greedy size (×) / ms (×) |
+|---|---|---|---|---|---|---|---|
+| dickens | 2,972,582 | 4523 | 5656 (1.25) | 5397 (1.19) | 0.954 | 2,966,019 (0.998) | 3,408,962 (1.147) / 2856 (0.63) |
+| mozilla | 13,995,632 | 11738 | 17696 (1.51) | 16214 (1.38) | 0.916 | 13,928,767 (0.995) | 14,927,438 (1.067) / 5482 (0.47) |
+| mr | 2,776,280 | 2380 | 3477 (1.46) | 3142 (1.32) | 0.904 | 2,780,316 (1.001) | 2,993,012 (1.078) / 1232 (0.52) |
+| nci | 2,152,517 | 3882 | 12728 (3.28) | 10411 (2.68) | 0.818 | 1,783,483 (0.829) | 2,187,106 (1.016) / 953 (0.25) |
+| ooffice | 2,462,292 | 1825 | 2472 (1.35) | 2333 (1.28) | 0.944 | 2,463,167 (1.000) | 2,616,727 (1.063) / 1141 (0.63) |
+| osdb | 2,939,351 | 2663 | 3982 (1.50) | 3658 (1.37) | 0.919 | 2,907,942 (0.989) | 3,183,090 (1.083) / 1394 (0.52) |
+| reymont | 1,392,027 | 2484 | 3394 (1.37) | 3065 (1.23) | 0.903 | 1,374,162 (0.987) | 1,687,944 (1.213) / 875 (0.35) |
+| samba | 4,111,069 | 3786 | 6226 (1.64) | 5573 (1.47) | 0.895 | 4,023,347 (0.979) | 4,385,672 (1.067) / 1731 (0.46) |
+| sao | 4,437,782 | 2436 | 3127 (1.28) | 3017 (1.24) | 0.965 | 4,440,369 (1.001) | 4,834,550 (1.089) / 2063 (0.85) |
+| webster | 9,588,888 | 12619 | 19141 (1.52) | 17532 (1.39) | 0.916 | 9,321,030 (0.972) | 10,559,024 (1.101) / 6833 (0.54) |
+| x-ray | 4,491,798 | 2654 | 3546 (1.34) | 3443 (1.30) | 0.971 | 4,501,842 (1.002) | 4,883,557 (1.087) / 2245 (0.85) |
+| xml | 484,060 | 632 | 1253 (1.98) | 1084 (1.72) | 0.865 | 442,871 (0.915) | 512,079 (1.058) / 169 (0.27) |
+| **Silesia total** | 51,804,278 | 51622 | 82698 (1.60) | 74867 (1.45) | 0.905 | 50,933,315 (0.983) | 56,179,161 (1.084) / 26975 (0.52) |
+
+**Gates:**
+- All 12 priced Silesia streams are `cmp`-identical to `main`'s, and all
+  round-trip through `7zz e -so`.
+- `LAZIPPY_BYTES_ONLY=1`: all 82 rows are identical to `main`'s.
+- `cargo test --release -- --include-ignored` with 7zz on PATH: 86 passed.
+- `enc_smoke_fuzz`: 8,000 cases with debug assertions (tree prefix bound
+  plus every emitted match verified).
+- clippy `-D warnings` passes with and without `enc-attr`.
+
+**Next:** a fused per-position parser pass with flat length-price tables,
+then adaptive nice (32 by default, 96 when the window's longest reaches 32).
+The study doc has the frontier table and the design.
 
 | Piece | Status |
 |---|---|
