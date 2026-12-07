@@ -30,6 +30,9 @@ spec-attr = []
 # (`decode_bit` per tree level, literal + length + slot + align trees).
 # Off by default; the fan-out walks are the production path.
 single-bit-chain = []
+# A/B instrument: decode through the ring `Dict` + output copy (every byte
+# written twice) instead of the output-backed window. Off by default.
+ring-window = []
 # Encode attribution counters for the encode census (zero cost when off).
 enc-attr = []
 

@@ -17,7 +17,7 @@
 //! | `0xC0-0xDF`   | LZMA           | reset state + props                    |
 //! | `0xE0-0xFF`   | LZMA           | reset everything (dict + state + props)|
 
-use super::dict::Dict;
+use super::dict::{Dict, FlatWindow, Window};
 use super::engine::Engine;
 use crate::error::{LazippyError, LazippyResult};
 use crate::range_coder::decoder::RangeDecoder;
@@ -29,9 +29,108 @@ use crate::range_coder::decoder::RangeDecoder;
 /// `(2 | (b & 1)) << ((b >> 1) + 11)`.
 pub fn decode_lzma2(input: &[u8], props_byte: u8, out_len: u64) -> LazippyResult<Vec<u8>> {
     let dict_size = lzma2_dict_size(props_byte)?;
-    let mut engine: Option<Engine> = None;
-    let mut dict = Dict::new(dict_size.max(4096) as usize);
+    let dict_len = dict_size.max(4096) as usize;
+    let mut out = Vec::with_capacity(out_len.min(1 << 28) as usize + super::dict::SYMBOL_ROOM);
+    #[cfg(not(feature = "ring-window"))]
+    {
+        // The output is the window (every byte written once).
+        let mut sink = FlatWindow::new(&mut out, dict_len);
+        walk_chunks(input, out_len, &mut sink)?;
+    }
+    #[cfg(feature = "ring-window")]
+    {
+        let mut sink = RingSink {
+            dict: Dict::new(dict_len),
+            dict_len,
+            out: &mut out,
+        };
+        walk_chunks(input, out_len, &mut sink)?;
+    }
+    Ok(out)
+}
+
+/// [`decode_lzma2`] through the ring dictionary — the `ring-window` shape,
+/// kept callable for the window differential test.
+#[cfg(test)]
+pub(crate) fn decode_lzma2_ring(
+    input: &[u8],
+    props_byte: u8,
+    out_len: u64,
+) -> LazippyResult<Vec<u8>> {
+    let dict_len = lzma2_dict_size(props_byte)?.max(4096) as usize;
     let mut out = Vec::with_capacity(out_len.min(1 << 28) as usize);
+    let mut sink = RingSink {
+        dict: Dict::new(dict_len),
+        dict_len,
+        out: &mut out,
+    };
+    walk_chunks(input, out_len, &mut sink)?;
+    Ok(out)
+}
+
+/// Where the chunk walk's bytes go: the output-backed window (default) or
+/// the ring dictionary plus output (`ring-window` A/B builds).
+trait ChunkSink {
+    fn out_len(&self) -> usize;
+    fn reset_dict(&mut self);
+    fn copy_uncompressed(&mut self, bytes: &[u8]);
+    fn decode_chunk(
+        &mut self,
+        engine: &mut Engine,
+        rc: &mut RangeDecoder,
+        target: usize,
+    ) -> LazippyResult<()>;
+}
+
+impl ChunkSink for FlatWindow<'_> {
+    fn out_len(&self) -> usize {
+        Window::out_len(self)
+    }
+    fn reset_dict(&mut self) {
+        FlatWindow::reset_dict(self);
+    }
+    fn copy_uncompressed(&mut self, bytes: &[u8]) {
+        self.copy_slice(bytes);
+    }
+    fn decode_chunk(
+        &mut self,
+        engine: &mut Engine,
+        rc: &mut RangeDecoder,
+        target: usize,
+    ) -> LazippyResult<()> {
+        engine.decode_exact_in(rc, self, target)
+    }
+}
+
+#[cfg_attr(not(any(test, feature = "ring-window")), allow(dead_code))]
+struct RingSink<'a> {
+    dict: Dict,
+    dict_len: usize,
+    out: &'a mut Vec<u8>,
+}
+
+impl ChunkSink for RingSink<'_> {
+    fn out_len(&self) -> usize {
+        self.out.len()
+    }
+    fn reset_dict(&mut self) {
+        self.dict = Dict::new(self.dict_len);
+    }
+    fn copy_uncompressed(&mut self, bytes: &[u8]) {
+        self.dict.copy_slice(bytes, self.out);
+    }
+    fn decode_chunk(
+        &mut self,
+        engine: &mut Engine,
+        rc: &mut RangeDecoder,
+        target: usize,
+    ) -> LazippyResult<()> {
+        engine.decode_exact(rc, &mut self.dict, self.out, target)
+    }
+}
+
+fn walk_chunks<S: ChunkSink>(input: &[u8], out_len: u64, sink: &mut S) -> LazippyResult<()> {
+    let mut engine: Option<Engine> = None;
     let mut pos = 0usize;
     let mut need_props = true;
     let mut need_dict_reset = true;
@@ -41,7 +140,7 @@ pub fn decode_lzma2(input: &[u8], props_byte: u8, out_len: u64) -> LazippyResult
     // cannot desync with the dictionary state.
     let mut window_pos: usize = 0;
 
-    while out.len() < out_len as usize {
+    while sink.out_len() < out_len as usize {
         if pos >= input.len() {
             return Err(LazippyError::Truncated);
         }
@@ -57,7 +156,7 @@ pub fn decode_lzma2(input: &[u8], props_byte: u8, out_len: u64) -> LazippyResult
         if control >= 0xE0 || control == 0x01 {
             need_props = true;
             need_dict_reset = false;
-            dict = Dict::new(dict_size.max(4096) as usize);
+            sink.reset_dict();
             // A dictionary reset rewinds the literal-context position too.
             window_pos = 0;
             if let Some(e) = engine.as_mut() {
@@ -123,8 +222,8 @@ pub fn decode_lzma2(input: &[u8], props_byte: u8, out_len: u64) -> LazippyResult
             let chunk = &input[pos..pos + packed];
             pos += packed;
             let mut rc = RangeDecoder::new(chunk)?;
-            let start = out.len();
-            engine.decode_exact(&mut rc, &mut dict, &mut out, start + unpacked)?;
+            let start = sink.out_len();
+            sink.decode_chunk(engine, &mut rc, start + unpacked)?;
             window_pos += unpacked;
         } else if control > 0x02 {
             return Err(LazippyError::range_coder(format!(
@@ -141,7 +240,7 @@ pub fn decode_lzma2(input: &[u8], props_byte: u8, out_len: u64) -> LazippyResult
             if pos + size > input.len() {
                 return Err(LazippyError::Truncated);
             }
-            dict.copy_slice(&input[pos..pos + size], &mut out);
+            sink.copy_uncompressed(&input[pos..pos + size]);
             pos += size;
             // Uncompressed bytes move the literal-context position even
             // though no engine runs (reference: lz.pos feeds get_pos()).
@@ -160,7 +259,7 @@ pub fn decode_lzma2(input: &[u8], props_byte: u8, out_len: u64) -> LazippyResult
         ));
     }
 
-    Ok(out)
+    Ok(())
 }
 
 /// LZMA2 dictionary-size code byte → window size in bytes.

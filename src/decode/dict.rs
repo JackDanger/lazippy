@@ -168,7 +168,7 @@ impl Dict {
 
     #[cold]
     #[inline(never)]
-    fn distance_error(dist: usize, full: usize) -> LazippyError {
+    pub(crate) fn distance_error(dist: usize, full: usize) -> LazippyError {
         LazippyError::range_coder(format!("distance {dist} exceeds available window ({full})"))
     }
 
@@ -202,6 +202,216 @@ impl Dict {
             }
         }
         self.flush_tail(output);
+    }
+}
+
+/// The engine's view of the LZ window: where decoded bytes go and where
+/// matches read from. Two shapes, byte-identical by contract (gated by
+/// `window_shapes_decode_identically` in `crate::tests`):
+///
+/// - [`RingWindow`] — the fixed ring [`Dict`] plus the output it flushes
+///   to (every byte written twice: ring, then output). The public `Dict`
+///   API and its callers (xzippy's engine) keep this shape.
+/// - [`FlatWindow`] — the caller-owned output *is* the window: a match
+///   reads `out[len - 1 - dist]` and copies inside `out`, every byte is
+///   written once. Valid whenever the whole output stays in memory, which
+///   is every decode entry point of this crate.
+pub(crate) trait Window {
+    /// The byte `dist` back (`0` = the last byte); `0` before the window's
+    /// first byte, exactly as [`Dict::get_byte`].
+    fn get_byte(&self, dist: usize) -> u8;
+    /// Append one literal.
+    fn push_literal(&mut self, byte: u8);
+    /// Append a `len`-byte match from `dist` back; errors exactly when
+    /// [`Dict::repeat`] does (`dist >= min(bytes since reset, size)`).
+    fn repeat(&mut self, dist: usize, len: usize) -> LazippyResult<()>;
+    /// Bytes of output produced so far.
+    fn out_len(&self) -> usize;
+    /// The output produced so far (instrument hooks only).
+    fn output(&self) -> &[u8];
+    /// Called at every symbol boundary, before the symbol's writes: the
+    /// output-backed window guarantees [`SYMBOL_ROOM`] bytes of spare
+    /// capacity here so the writes themselves never check capacity.
+    #[inline(always)]
+    fn ensure_room(&mut self) {}
+}
+
+/// Spare output capacity the output-backed window keeps at every symbol
+/// boundary: one LZMA symbol writes at most 273 bytes (`MATCH_LEN_MAX`),
+/// plus a 16-byte block over-copy for short matches.
+pub(crate) const SYMBOL_ROOM: usize = 273 + 16;
+
+/// The ring [`Dict`] and its output, as a [`Window`].
+#[cfg_attr(not(feature = "ring-window"), allow(dead_code))] // A/B build + window differential test
+pub(crate) struct RingWindow<'a> {
+    pub(crate) dict: &'a mut Dict,
+    pub(crate) out: &'a mut Vec<u8>,
+}
+
+impl Window for RingWindow<'_> {
+    #[inline(always)]
+    fn get_byte(&self, dist: usize) -> u8 {
+        self.dict.get_byte(dist)
+    }
+    #[inline(always)]
+    fn push_literal(&mut self, byte: u8) {
+        self.dict.push_literal(byte, self.out);
+    }
+    #[inline(always)]
+    fn repeat(&mut self, dist: usize, len: usize) -> LazippyResult<()> {
+        self.dict.repeat(dist, len, self.out)
+    }
+    #[inline(always)]
+    fn out_len(&self) -> usize {
+        self.out.len()
+    }
+    fn output(&self) -> &[u8] {
+        self.out
+    }
+}
+
+/// Output-backed window: the decoded output is the dictionary.
+#[cfg_attr(feature = "ring-window", allow(dead_code))] // only the A/B build drops it
+///
+/// `base` is the output offset of the last dictionary reset (LZMA2 `0x01`
+/// / `0xE0..` chunks), `size` the dictionary size; the readable window is
+/// the last `min(len - base, size)` bytes — the same `full` the ring
+/// tracks — so distance validation, the zero reads before the first byte,
+/// and every copied byte match [`RingWindow`] exactly. (Reads at
+/// `dist >= size`, where the ring would alias, are unreachable: every
+/// distance the engine reads through was validated by a `repeat` first.)
+pub(crate) struct FlatWindow<'a> {
+    out: &'a mut Vec<u8>,
+    base: usize,
+    size: usize,
+}
+
+#[cfg_attr(feature = "ring-window", allow(dead_code))]
+impl<'a> FlatWindow<'a> {
+    /// A fresh window of dictionary size `size` starting at `out`'s end.
+    pub(crate) fn new(out: &'a mut Vec<u8>, size: usize) -> Self {
+        let base = out.len();
+        Self { out, base, size }
+    }
+
+    /// LZMA2 dictionary reset: the window restarts empty at the current
+    /// output end (what `Dict::new` gives the ring walker).
+    pub(crate) fn reset_dict(&mut self) {
+        self.base = self.out.len();
+    }
+
+    /// Append raw bytes (an LZMA2 uncompressed chunk).
+    pub(crate) fn copy_slice(&mut self, bytes: &[u8]) {
+        self.out.extend_from_slice(bytes);
+    }
+
+    #[inline(always)]
+    fn full(&self) -> usize {
+        (self.out.len() - self.base).min(self.size)
+    }
+
+    /// The overlapping (`dist + 1 < len`) match: source bytes are produced
+    /// by the copy itself (LZ77 RLE semantics), so it runs forward byte by
+    /// byte — into reserved capacity (`ensure_room`).
+    #[inline(always)]
+    fn repeat_overlap(&mut self, dist: usize, len: usize) {
+        let n = self.out.len();
+        debug_assert!(self.out.capacity() - n >= len);
+        // Safety: `ensure_room` reserved `SYMBOL_ROOM >= len` bytes past
+        // `n`; every read at `i - dist - 1` is below `i`, i.e. initialized
+        // (by the caller's validated `dist < n - base`, or by this loop).
+        unsafe {
+            let p = self.out.as_mut_ptr();
+            for i in n..n + len {
+                *p.add(i) = *p.add(i - dist - 1);
+            }
+            self.out.set_len(n + len);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn grow(&mut self) {
+        self.out.reserve(SYMBOL_ROOM.max(self.out.len() / 2));
+    }
+}
+
+impl Window for FlatWindow<'_> {
+    #[inline(always)]
+    fn get_byte(&self, dist: usize) -> u8 {
+        attr::bump(attr::SLOT_DICT_GET_BYTE, 1);
+        let len = self.out.len();
+        if dist < len - self.base {
+            self.out[len - 1 - dist]
+        } else {
+            0
+        }
+    }
+
+    #[inline(always)]
+    fn push_literal(&mut self, byte: u8) {
+        attr::bump(attr::SLOT_DICT_LIT_WRITE, 1);
+        let n = self.out.len();
+        debug_assert!(n < self.out.capacity());
+        // Safety: `ensure_room` reserved capacity for this symbol.
+        unsafe {
+            *self.out.as_mut_ptr().add(n) = byte;
+            self.out.set_len(n + 1);
+        }
+    }
+
+    #[inline(always)]
+    fn repeat(&mut self, dist: usize, len: usize) -> LazippyResult<()> {
+        let full = self.full();
+        if dist >= full {
+            return Err(Dict::distance_error(dist, full));
+        }
+        // Counter parity with the ring: its overlapping (`dist < len`)
+        // copy reads byte-wise through `get_byte`.
+        if dist < len {
+            attr::bump(attr::SLOT_DICT_GET_BYTE, len as u64);
+        }
+        let n = self.out.len();
+        debug_assert!(self.out.capacity() - n >= SYMBOL_ROOM && len <= 273);
+        if len <= dist + 1 {
+            // Safety: source `[n - dist - 1, n - dist - 1 + len)` is
+            // initialized and ends at or before `n` (len <= dist + 1); the
+            // destination is reserved capacity. The 16-byte block form
+            // reads `[s, s + 16)` only when `dist + 1 >= 16` (so the read
+            // stays below `n`) and writes at most 16 bytes past `n`, inside
+            // `SYMBOL_ROOM`; bytes past `n + len` are left uninitialized-
+            // as-far-as-`len` is concerned (overwritten by later writes).
+            unsafe {
+                let p = self.out.as_mut_ptr();
+                let src = p.add(n - dist - 1);
+                let dst = p.add(n);
+                if len <= 16 && dist >= 15 {
+                    core::ptr::copy_nonoverlapping(src, dst, 16);
+                } else {
+                    core::ptr::copy_nonoverlapping(src, dst, len);
+                }
+                self.out.set_len(n + len);
+            }
+        } else {
+            self.repeat_overlap(dist, len);
+        }
+        Ok(())
+    }
+
+    #[inline(always)]
+    fn ensure_room(&mut self) {
+        if self.out.capacity() - self.out.len() < SYMBOL_ROOM {
+            self.grow();
+        }
+    }
+
+    #[inline(always)]
+    fn out_len(&self) -> usize {
+        self.out.len()
+    }
+
+    fn output(&self) -> &[u8] {
+        self.out
     }
 }
 

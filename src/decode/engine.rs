@@ -9,7 +9,7 @@
 //! no `Read`/`Write` trait layer, no generic plumbing.
 
 use super::attr;
-use super::dict::Dict;
+use super::dict::{Dict, RingWindow, Window};
 use super::spec_attr;
 use crate::error::{LazippyError, LazippyResult};
 use crate::range_coder::decoder::RangeDecoder;
@@ -187,6 +187,7 @@ impl Engine {
     /// [`LazippyError::RangeCoder`] for distance corruption, and
     /// [`LazippyError::Truncated`]-style errors bubble from the range coder
     /// for truncated streams.
+    #[cfg_attr(not(feature = "ring-window"), allow(dead_code))] // ring A/B + tests
     pub(crate) fn decode_exact(
         &mut self,
         rc: &mut RangeDecoder,
@@ -194,31 +195,43 @@ impl Engine {
         out: &mut Vec<u8>,
         target_len: usize,
     ) -> LazippyResult<()> {
+        self.decode_exact_in(rc, &mut RingWindow { dict, out }, target_len)
+    }
+
+    /// [`Self::decode_exact`] over any [`Window`] — the ring dictionary
+    /// (`RingWindow`) or the output-backed one (`FlatWindow`, where the
+    /// decoded output *is* the dictionary and every byte is written once).
+    pub(crate) fn decode_exact_in<W: Window>(
+        &mut self,
+        rc: &mut RangeDecoder,
+        win: &mut W,
+        target_len: usize,
+    ) -> LazippyResult<()> {
         // Run the walk on a frame-local copy of the coder so its
         // `range`/`code`/`pos` live in registers across symbols instead of
         // round-tripping through the caller's struct (a store-to-load
         // forward on the bit chain at every walk boundary).
         let mut local = rc.local_copy();
-        let result = self.decode_exact_walk(&mut local, dict, out, target_len);
+        let result = self.decode_exact_walk(&mut local, win, target_len);
         *rc = local;
         result
     }
 
     #[inline(always)]
-    fn decode_exact_walk(
+    fn decode_exact_walk<W: Window>(
         &mut self,
         rc: &mut RangeDecoder,
-        dict: &mut Dict,
-        out: &mut Vec<u8>,
+        win: &mut W,
         target_len: usize,
     ) -> LazippyResult<()> {
         self.target_len = Some(target_len);
-        while out.len() < target_len {
+        while win.out_len() < target_len {
             if self.end_marker {
                 return Err(LazippyError::range_coder(
                     "end-of-stream marker before the declared size",
                 ));
             }
+            win.ensure_room();
             let pos_state = (self.global_pos & self.pos_mask as u64) as usize;
             let is_match_slot = &mut self.is_match[self.state as usize][pos_state];
             // Spec-redesign opening condition 3 instrument (no-op without
@@ -234,7 +247,7 @@ impl Engine {
             attr::bump(attr::SLOT_IS_MATCH, 1);
             spec_attr::bit_end(bit);
             if bit == 0 {
-                self.decode_literal(rc, dict, out);
+                self.decode_literal(rc, win);
             } else {
                 let rep_slot = &mut self.is_rep[self.state as usize];
                 spec_attr::bit_begin(spec_attr::C3_REP_DECISION, *rep_slot, rc.code(), rc.range());
@@ -242,9 +255,9 @@ impl Engine {
                 attr::bump(attr::SLOT_REP_DECISION, 1);
                 spec_attr::bit_end(rep_bit);
                 if rep_bit == 0 {
-                    self.decode_match(rc, dict, out, pos_state)?;
+                    self.decode_match(rc, win, pos_state)?;
                 } else {
-                    self.decode_rep_match(rc, dict, out, pos_state)?;
+                    self.decode_rep_match(rc, win, pos_state)?;
                 }
             }
         }
@@ -256,6 +269,7 @@ impl Engine {
     /// stops at the end-marker symbol, at the caller's output cap, or as an
     /// error — never unbounded (`markerless` bodies would otherwise grow
     /// forever; the fuzz harness OOM'd on a 20-byte crafted input).
+    #[cfg_attr(not(feature = "ring-window"), allow(dead_code))] // ring A/B + tests
     pub(crate) fn decode_to_marker(
         &mut self,
         rc: &mut RangeDecoder,
@@ -263,28 +277,38 @@ impl Engine {
         out: &mut Vec<u8>,
         out_cap: usize,
     ) -> LazippyResult<()> {
-        // Frame-local coder, as in `decode_exact`.
+        self.decode_to_marker_in(rc, &mut RingWindow { dict, out }, out_cap)
+    }
+
+    /// [`Self::decode_to_marker`] over any [`Window`].
+    pub(crate) fn decode_to_marker_in<W: Window>(
+        &mut self,
+        rc: &mut RangeDecoder,
+        win: &mut W,
+        out_cap: usize,
+    ) -> LazippyResult<()> {
+        // Frame-local coder, as in `decode_exact_in`.
         let mut local = rc.local_copy();
-        let result = self.decode_to_marker_walk(&mut local, dict, out, out_cap);
+        let result = self.decode_to_marker_walk(&mut local, win, out_cap);
         *rc = local;
         result
     }
 
     #[inline(always)]
-    fn decode_to_marker_walk(
+    fn decode_to_marker_walk<W: Window>(
         &mut self,
         rc: &mut RangeDecoder,
-        dict: &mut Dict,
-        out: &mut Vec<u8>,
+        win: &mut W,
         out_cap: usize,
     ) -> LazippyResult<()> {
         while !self.end_marker {
-            if out.len() >= out_cap {
+            if win.out_len() >= out_cap {
                 return Err(LazippyError::range_coder(format!(
                     "unsized stream exceeded the {} MiB output cap before its end marker",
                     out_cap >> 20,
                 )));
             }
+            win.ensure_room();
             let pos_state = (self.global_pos & self.pos_mask as u64) as usize;
             let is_match_slot = &mut self.is_match[self.state as usize][pos_state];
             // The condition-3 instrument rides this loop's decision walks
@@ -300,7 +324,7 @@ impl Engine {
             attr::bump(attr::SLOT_IS_MATCH, 1);
             spec_attr::bit_end(bit);
             if bit == 0 {
-                self.decode_literal(rc, dict, out);
+                self.decode_literal(rc, win);
             } else {
                 let rep_slot = &mut self.is_rep[self.state as usize];
                 spec_attr::bit_begin(spec_attr::C3_REP_DECISION, *rep_slot, rc.code(), rc.range());
@@ -308,9 +332,9 @@ impl Engine {
                 attr::bump(attr::SLOT_REP_DECISION, 1);
                 spec_attr::bit_end(rep_bit);
                 if rep_bit == 0 {
-                    self.decode_match(rc, dict, out, pos_state)?;
+                    self.decode_match(rc, win, pos_state)?;
                 } else {
-                    self.decode_rep_match(rc, dict, out, pos_state)?;
+                    self.decode_rep_match(rc, win, pos_state)?;
                 }
             }
         }
@@ -318,9 +342,9 @@ impl Engine {
     }
 
     #[inline(always)]
-    fn decode_literal(&mut self, rc: &mut RangeDecoder, dict: &mut Dict, out: &mut Vec<u8>) {
+    fn decode_literal<W: Window>(&mut self, rc: &mut RangeDecoder, win: &mut W) {
         attr::bump(attr::SLOT_SYM_LITERAL, 1);
-        let prev = dict.get_byte(0);
+        let prev = win.get_byte(0);
         let in_literal_state = self.state_is_literal();
         let reps0 = self.reps[0];
         // With lp == 0 (the common lc=3/lp=0 preset) the position term of the
@@ -356,7 +380,7 @@ impl Engine {
                 rc.code(),
                 rc.range(),
                 sub,
-                spec_attr::run_class_of(out),
+                spec_attr::run_class_of(win.output()),
             );
             #[cfg(feature = "single-bit-chain")]
             {
@@ -373,7 +397,7 @@ impl Engine {
             }
             attr::bump(attr::SLOT_LIT_NORMAL, 8);
         } else {
-            let match_byte = dict.get_byte(reps0 as usize) as u32;
+            let match_byte = win.get_byte(reps0 as usize) as u32;
             // Spec-redesign condition-2 instrument (no-op without
             // `spec-attr`): snapshot the frozen full row + rc state + the
             // leading-run byte this walk's lanes are biased against; the
@@ -402,17 +426,16 @@ impl Engine {
         }
         let byte = symbol as u8;
         spec_attr::literal_end(byte);
-        dict.push_literal(byte, out);
+        win.push_literal(byte);
         self.global_pos += 1;
         self.update_literal_state();
     }
 
     #[inline(always)]
-    fn decode_match(
+    fn decode_match<W: Window>(
         &mut self,
         rc: &mut RangeDecoder,
-        dict: &mut Dict,
-        out: &mut Vec<u8>,
+        win: &mut W,
         pos_state: usize,
     ) -> LazippyResult<()> {
         attr::bump(attr::SLOT_SYM_MATCH, 1);
@@ -488,7 +511,7 @@ impl Engine {
             if std::env::var_os("LAZIPPY_TRACE").is_some() {
                 eprintln!(
                     "[engine] end marker at out.len={} target={:?} pos={} {}",
-                    out.len(),
+                    win.out_len(),
                     self.target_len.map(|v| v.to_string()).unwrap_or("-".into()),
                     rc.consumed(),
                     len
@@ -498,18 +521,17 @@ impl Engine {
         }
         self.reps[0] = dist;
         let dist_us = dist as usize;
-        dict.repeat(dist_us, len as usize, out)?;
+        win.repeat(dist_us, len as usize)?;
         attr::bump(attr::SLOT_DICT_MATCH_BYTES, len as u64);
         self.global_pos += len as u64;
         Ok(())
     }
 
     #[inline(always)]
-    fn decode_rep_match(
+    fn decode_rep_match<W: Window>(
         &mut self,
         rc: &mut RangeDecoder,
-        dict: &mut Dict,
-        out: &mut Vec<u8>,
+        win: &mut W,
         pos_state: usize,
     ) -> LazippyResult<()> {
         attr::bump(attr::SLOT_SYM_REP_MATCH, 1);
@@ -540,7 +562,7 @@ impl Engine {
                 attr::bump(attr::SLOT_SYM_SHORT_REP, 1);
                 self.update_short_rep_state();
                 // A short rep is a 1-byte match at `reps[0]`.
-                dict.repeat(self.reps[0] as usize, 1, out)?;
+                win.repeat(self.reps[0] as usize, 1)?;
                 self.global_pos += 1;
                 return Ok(());
             }
@@ -586,7 +608,7 @@ impl Engine {
         self.update_long_rep_state();
         let len = self.rep_len.decode(pos_state, rc);
         let dist = self.reps[0] as usize;
-        dict.repeat(dist, len as usize, out)?;
+        win.repeat(dist, len as usize)?;
         attr::bump(attr::SLOT_DICT_MATCH_BYTES, len as u64);
         self.global_pos += len as u64;
         Ok(())
