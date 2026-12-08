@@ -7,6 +7,12 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=scripts/pre-commit");
     println!("cargo:rerun-if-changed=scripts/pre-push");
+    // The confidence-audit competitor harness (`benches/competitors.rs`)
+    // cc-builds the vendored 7-Zip-SDK / liblzma / p7zip C legs behind the
+    // `ffi-anchor` feature — bench-only; the production path stays pure Rust.
+    if std::env::var_os("CARGO_FEATURE_FFI_ANCHOR").is_some() {
+        build_ffi_anchor();
+    }
     // The whitebox tap cfgs (`src/decode/attr.rs::tap`) are provided through
     // RUSTFLAGS (--cfg lazippy_tap_<site>), not cargo features; register them
     // so cfg() checks stay lint-clean.
@@ -14,6 +20,232 @@ fn main() {
         println!("cargo::rustc-check-cfg=cfg(lazippy_tap_{site})");
     }
     install_git_hooks();
+}
+
+/// Bench-only competitor builds, behind the `ffi-anchor` feature.
+///
+/// Compiles the audited implementations' C legs into one static archive in
+/// `OUT_DIR` and links it into the audit bench:
+///
+/// - 7-Zip 25.01 (`external/7zip`): `C/{LzmaEnc,LzmaDec,LzFind,LzFindOpt,
+///   CpuArch,Alloc}.c` with `-DZ7_ST`, single-thread, `-O2` — the recipe
+///   `scripts/encode_census/build_twin.sh` uses for the census twin. On
+///   aarch64 the decode asm leg rides `-DZ7_LZMA_DEC_OPT` +
+///   `Asm/arm64/LzmaDecOpt.S`, as in 7zip_gcc_c.mak.
+/// - p7zip 16.02 (`external/p7zip`): `C/{LzmaEnc,LzmaDec,LzFind,Alloc}.c`
+///   with `-D_7ZIP_ST`. Every defined external symbol is objcopy-prefixed
+///   `lz16_` so the two SDK generations can share the bench binary.
+/// - xz 5.6.4 (`external/xz`): liblzma via its own CMake, static.
+fn build_ffi_anchor() {
+    use std::path::PathBuf;
+    use std::process::Command;
+
+    fn run(cmd: &mut Command, what: &str) {
+        let status = cmd.status().unwrap_or_else(|e| panic!("spawn {what}: {e}"));
+        assert!(status.success(), "{what} failed: {status}");
+    }
+    let out_dir = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"));
+    let obj_dir = out_dir.join("ffi-anchor");
+    let _ = std::fs::create_dir_all(&obj_dir);
+
+    // The archive input table: (subdir, C sources, defines). The bridge and
+    // the two handled special cases (the 25.01 asm leg, liblzma) follow
+    // below.
+    let z7_dir = "external/7zip";
+    let p7_dir = "external/p7zip";
+    let z7 = obj_dir.join("z7");
+    let p7 = obj_dir.join("p7");
+    let _ = std::fs::create_dir_all(&z7);
+    let _ = std::fs::create_dir_all(&p7);
+
+    let leg = |dir: &str, name: &str, obj: &std::path::Path, extra: &[&str]| -> PathBuf {
+        let dst = obj.to_path_buf();
+        run(
+            Command::new("gcc")
+                .args(["-O2", "-DNDEBUG", "-c"])
+                .args(extra)
+                .arg(format!("-I{dir}/C"))
+                .arg(format!("{dir}/C/{name}"))
+                .arg("-o")
+                .arg(&dst),
+            &format!("cc {dir}/C/{name}"),
+        );
+        dst
+    };
+
+    // ---- 7-Zip 25.01 ----
+    let mut z7_objs = Vec::new();
+    for name in [
+        "LzmaEnc.c",
+        "LzmaDec.c",
+        "LzFind.c",
+        "LzFindOpt.c",
+        "CpuArch.c",
+        "Alloc.c",
+    ] {
+        println!("cargo:rerun-if-changed={z7_dir}/C/{name}");
+        let obj = z7.join(name.replace(".c", ".o"));
+        let extra: &[&str] = if name == "LzmaDec.c" && cfg!(target_arch = "aarch64") {
+            &["-DZ7_ST", "-DZ7_LZMA_DEC_OPT"]
+        } else {
+            &["-DZ7_ST"]
+        };
+        z7_objs.push(leg(z7_dir, name, &obj, extra));
+    }
+    if cfg!(target_arch = "aarch64") {
+        println!("cargo:rerun-if-changed={z7_dir}/Asm/arm64/LzmaDecOpt.S");
+        let obj = z7.join("LzmaDecOpt.o");
+        run(
+            Command::new("gcc")
+                .args(["-O2", "-c"])
+                .arg(format!("{z7_dir}/Asm/arm64/LzmaDecOpt.S"))
+                .arg("-o")
+                .arg(&obj),
+            "cc 7zip arm64 decode asm leg",
+        );
+        z7_objs.push(obj);
+    }
+
+    // ---- p7zip 16.02 ----
+    let mut p7_objs = Vec::new();
+    for name in ["LzmaEnc.c", "LzmaDec.c", "LzFind.c", "Alloc.c"] {
+        println!("cargo:rerun-if-changed={p7_dir}/C/{name}");
+        let obj = p7.join(name.replace(".c", ".o"));
+        p7_objs.push(leg(p7_dir, name, &obj, &["-D_7ZIP_ST"]));
+    }
+
+    // Prefix every externally-defined p7zip symbol with `lz16_` so the two
+    // SDK generations (25.01 and 16.02) cannot collide at link time. The
+    // bridge hand-declares the handful of `lz16_`-named prototypes it calls.
+    let mut syms: Vec<(String, String)> = Vec::new();
+    for obj in &p7_objs {
+        let output = Command::new("nm")
+            .args(["-g", "--defined-only"])
+            .arg(obj)
+            .output()
+            .expect("nm");
+        for line in String::from_utf8_lossy(&output.stdout).lines() {
+            let mut parts = line.split_whitespace();
+            let _addr = parts.next();
+            let _kind = parts.next();
+            let name = match parts.next() {
+                Some(n) => n.to_string(),
+                None => continue,
+            };
+            if name.is_empty()
+                || name.starts_with("lz16_")
+                || matches!(name.as_str(), "__bss_start" | "_edata" | "_end")
+            {
+                continue;
+            }
+            if syms.iter().all(|(old, _)| *old != name) {
+                syms.push((name.clone(), format!("lz16_{name}")));
+            }
+        }
+    }
+    let mut map = String::new();
+    for (old, new) in &syms {
+        map.push_str(&format!("{old} {new}\n"));
+    }
+    let map_path = obj_dir.join("p7zip-rename-map.txt");
+    std::fs::write(&map_path, &map).expect("write p7zip rename map");
+    for obj in &p7_objs {
+        run(
+            Command::new("objcopy")
+                .arg(format!("--redefine-syms={}", map_path.display()))
+                .arg(obj),
+            "objcopy p7zip symbol prefix",
+        );
+    }
+
+    // ---- the bridge ----
+    let bridge_obj = obj_dir.join("bridge.o");
+    for inc in [
+        "external/p7zip/C/LzmaEnc.h",
+        "external/p7zip/C/LzmaDec.h",
+        "external/7zip/C/LzmaEnc.h",
+        "external/7zip/C/LzmaDec.h",
+    ] {
+        println!("cargo:rerun-if-changed={inc}");
+    }
+    run(
+        Command::new("gcc")
+            .args(["-O2", "-DNDEBUG", "-c", "scripts/ffi_anchor/audit_bridge.c"])
+            .arg("-Iexternal/7zip/C")
+            .arg("-Iexternal/p7zip/C")
+            .arg("-Iexternal/xz/src/liblzma/api")
+            .arg("-o")
+            .arg(&bridge_obj),
+        "cc audit_bridge.c",
+    );
+
+    // ---- xz 5.6.4 liblzma via its own cmake ----
+    println!("cargo:rerun-if-changed=external/xz/src/liblzma/api/lzma.h");
+    let xz_build = out_dir.join("xz-cmake");
+    // The static lib lands at the cmake build root (5.6.x), with a
+    // src/liblzma fallback for autotools-style layouts.
+    let xz_lib = [
+        xz_build.join("liblzma.a"),
+        xz_build.join("src/liblzma/liblzma.a"),
+    ]
+    .into_iter()
+    .find(|p| p.exists());
+    if xz_lib.is_none() {
+        run(
+            Command::new("cmake").args([
+                "-S",
+                "external/xz",
+                "-B",
+                xz_build.to_str().unwrap(),
+                "-DCMAKE_BUILD_TYPE=Release",
+                "-DBUILD_SHARED_LIBS=OFF",
+            ]),
+            "cmake configure xz",
+        );
+        run(
+            Command::new("cmake")
+                .arg("--build")
+                .arg(xz_build.to_str().unwrap())
+                .args(["--target", "liblzma"]),
+            "cmake build xz liblzma",
+        );
+    }
+    let xz_lib = [
+        xz_build.join("liblzma.a"),
+        xz_build.join("src/liblzma/liblzma.a"),
+    ]
+    .into_iter()
+    .find(|p| p.exists())
+    .expect("cmake produced liblzma.a");
+
+    // ---- pack + link ----
+    // Link order matters for static archives: the audit archive (with
+    // bridge.o) is processed first and its undefined `lzma_*` symbols
+    // resolve from liblzma behind it.
+    let archive = out_dir.join("liblzmaaudit.a");
+    let _ = std::fs::remove_file(&archive);
+    {
+        let mut c = Command::new("ar");
+        c.arg("rcs").arg(&archive);
+        for o in z7_objs
+            .iter()
+            .chain(p7_objs.iter())
+            .chain(std::iter::once(&bridge_obj))
+        {
+            c.arg(o);
+        }
+        run(&mut c, "ar pack audit archive");
+    }
+
+    println!("cargo:rustc-link-search=native={}", out_dir.display());
+    println!("cargo:rustc-link-lib=static=lzmaaudit");
+    println!(
+        "cargo:rustc-link-search=native={}",
+        xz_lib.parent().unwrap().display()
+    );
+    // liblzma must sit behind liblzmaaudit so the bridge's `lzma_*`
+    // references resolve.
+    println!("cargo:rustc-link-lib=static=lzma");
 }
 
 fn install_git_hooks() {

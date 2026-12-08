@@ -1,0 +1,15 @@
+[submodule "external/7zip"]
+	path = external/7zip
+	url = https://github.com/ip7z/7zip.git
+[submodule "external/xz"]
+	path = external/xz
+	url = https://github.com/tukaani-project/xz.git
+[submodule "external/lzma-rust2"]
+	path = external/lzma-rust2
+	url = https://github.com/hasenbanck/lzma-rust2.git
+[submodule "external/lzma-rs"]
+	path = external/lzma-rs
+	url = https://github.com/gendx/lzma-rs.git
+[submodule "external/p7zip"]
+	path = external/p7zip
+	url = https://salsa.debian.org/debian/p7zip.git
