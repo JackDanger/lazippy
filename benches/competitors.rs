@@ -92,7 +92,7 @@ fn shapes() -> Vec<(&'static str, Vec<u8>)> {
     }
 }
 
-const ENGINES: [&str; 8] = [
+const ENGINES: [&str; 9] = [
     "ours_greedy",
     "ours_priced32",
     "ours_priced512",
@@ -101,6 +101,7 @@ const ENGINES: [&str; 8] = [
     "liblzma_xz56",
     "lzma_rs030",
     "lzma_rust216",
+    "lzma_rust226",
 ];
 
 /// One untimed encode for `engine` at the matched settings; returns
@@ -150,6 +151,21 @@ fn encode_one(engine: &str, input: &[u8]) -> (Vec<u8>, Vec<u8>) {
             }
             (props5(DICT).to_vec(), buf)
         }
+        "lzma_rust226" => {
+            let options = lzma_rust2_26::LzmaOptions {
+                dict_size: DICT,
+                ..lzma_rust2_26::LzmaOptions::with_preset(6)
+            };
+            let mut buf = Vec::new();
+            {
+                let mut writer =
+                    lzma_rust2_26::LzmaWriter::new_no_header(&mut buf, &options, false)
+                        .expect("lzma-rust2-26 writer");
+                writer.write_all(input).expect("lzma-rust2-26 write");
+                writer.finish().expect("lzma-rust2-26 finish");
+            }
+            (props5(DICT).to_vec(), buf)
+        }
         other => panic!("unknown engine {other}"),
     }
 }
@@ -192,6 +208,19 @@ fn decode_one(engine: &str, stream: &[u8], props: &[u8], out_len: usize) -> Vec<
             reader.read_to_end(&mut out).expect("lzma-rust2 read");
             out
         }
+        "lzma_rust226" => {
+            let mut reader = lzma_rust2_26::LzmaReader::new_with_props(
+                stream,
+                out_len as u64,
+                props[0],
+                u32::from_le_bytes([props[1], props[2], props[3], props[4]]),
+                None,
+            )
+            .expect("lzma-rust2-26 reader");
+            let mut out = Vec::with_capacity(out_len);
+            reader.read_to_end(&mut out).expect("lzma-rust2-26 read");
+            out
+        }
         other => panic!("unknown engine {other}"),
     }
 }
@@ -204,13 +233,14 @@ fn audit_props5() -> Vec<u8> {
     v.to_vec()
 }
 
-const DECODE_ROWS: [&str; 6] = [
+const DECODE_ROWS: [&str; 7] = [
     "ours_native",
     "sevenzip_sdk_c25",
     "p7zip_c1602",
     "liblzma_xz56",
     "lzma_rs030",
     "lzma_rust216",
+    "lzma_rust226",
 ];
 
 // ---- the bytes receipt mode ---------------------------------------------
@@ -278,7 +308,7 @@ fn bench_grid(c: &mut Criterion) {
 
         let mut e = c.benchmark_group(format!("encode/{shape}"));
         e.throughput(Throughput::Bytes(input.len() as u64));
-        e.sample_size(5);
+        e.sample_size(10);
         e.measurement_time(Duration::from_secs(8));
         for engine in ENGINES {
             let input = input.clone();

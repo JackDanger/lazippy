@@ -21,6 +21,10 @@ use crate::error::{LazippyError, LazippyResult};
 /// dependency). Re-exported through this gate so the audit bench's
 /// third-party Rust competitor is visibly anchored to `ffi-anchor`.
 pub use lzma_rs;
+/// The lzma-rust2 ecosystem class at its current release (0.26.0), renames
+/// the same crate so both vintages coexist; anchored here for the same
+/// reason as lzma-rs.
+pub use lzma_rust2_26;
 
 extern "C" {
     fn audit_7zip_encode(

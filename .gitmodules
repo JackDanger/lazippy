@@ -13,3 +13,6 @@
 [submodule "external/p7zip"]
 	path = external/p7zip
 	url = https://salsa.debian.org/debian/p7zip.git
+[submodule "external/lzma-rust2-26"]
+	path = external/lzma-rust2-26
+	url = https://github.com/hasenbanck/lzma-rust2.git

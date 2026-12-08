@@ -1,5 +1,14 @@
 # lazippy STATUS
 
+**Confidence audit (2026-12-08):** `study/confidence-audit-lazippy.md` —
+the audit GRID (decode + encode) against the 7-Zip 25.01 C SDK legs,
+liblzma 5.6.4, p7zip 16.02, lzma-rs 0.3.0 and lzma-rust2 (0.16.5 + 0.26.0),
+all vendored depth-1 under `external/` behind the bench-only `ffi-anchor`
+feature. Verdicts: ours-under everywhere except 7-Zip's asm decode leg
+(+6–14%) and the greedy tier vs 7zip-C/liblzma on the synthetic mixed
+shape (+26.4%/+6.6%); slower rows carry code-level mechanisms, lever
+lists and NO-GO receipts (or the census's own lever carry-forwards).
+
 **Current focus:** native encode is the production path (`src/encode` routes to
 `src/enc`; the lzma-rust2 wrapper remains only as a fallback for regimes the
 native v1 explicitly rejects), 7zz-gated via `src/tests/oracle.rs`. Decode bench:
