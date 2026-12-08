@@ -268,6 +268,55 @@ size = archive − 122 B):
 then adaptive nice (32 by default, 96 when the window's longest reaches 32).
 The study doc has the frontier table and the design.
 
+## Priced parser fused, 2026-12-08 (follow-up; study: `study/parser-fusion-wall.md`)
+
+**Result:** priced tier **1.45× → 1.41×** of 7zz's Silesia wall
+(1.474× → 1.414× in the same interleaved window; `fused/main` 0.959), with
+the output **byte-identical** to `main` (12/12 Silesia streams
+`cmp`-equal; size stays **0.983×**). Both items of the prior study's
+"Next" design landed; adaptive nice was prototyped behind
+`LAZIPPY_ADAPTIVE_NICE`, measured **NO-GO at that shape** (+0.203% bytes
+at 1.006× the fused wall — the sweeps cap at the candidates' natural
+lengths anyway, and the drive's immediate early-outs, where the committed
+nice-32 row found its wall, stay keyed to the full nice to protect the
+repetitive members' 8–17% size edge), and left unshipped.
+
+**Shipped (byte-identical):**
+- `enc/priced.rs` length-price boards are flat `Vec<u32>` rows indexed
+  `[pos_state * span + (len − 2)]` (7-Zip's `prices[posState][]` layout),
+  replacing the per-pos-state `Vec<Vec<u32>>` tiers;
+- the three per-class passes (`calc1_byte_prices`, `calc_long_rep_prices`,
+  `calc_normal_match_prices`) fuse into one `price_position` — the walked
+  position's cost/state/reps in registers instead of re-read (and cloned)
+  per pass, the same `GetOptimum` decision sequence statement for
+  statement so ties keep arriving identically.
+
+Walls (ms, median-of-3 interleaved same-window runs; this box-day's 7zz
+sum 68.6 s vs the 12-07 receipt's 51.6 — ratios within-window):
+
+| member | main ms (×7zz) | **fused ms (×7zz)** | fused/main |
+|---|---|---|---|
+| dickens | 9,680 (1.28) | 8,279 (1.09) | 0.855 |
+| mozilla | 20,435 (1.39) | 20,214 (1.38) | 0.989 |
+| mr | 4,184 (1.36) | 4,103 (1.33) | 0.981 |
+| nci | 13,328 (2.70) | 13,029 (2.64) | 0.978 |
+| ooffice | 3,235 (1.38) | 3,062 (1.30) | 0.947 |
+| osdb | 4,939 (1.38) | 4,752 (1.32) | 0.962 |
+| reymont | 3,943 (1.20) | 3,904 (1.19) | 0.990 |
+| samba | 8,168 (1.58) | 7,308 (1.41) | 0.895 |
+| sao | 4,024 (1.33) | 4,100 (1.36) | 1.019 |
+| webster | 23,070 (1.40) | 22,149 (1.34) | 0.960 |
+| x-ray | 4,773 (1.34) | 4,783 (1.35) | 1.002 |
+| xml | 1,374 (1.67) | 1,368 (1.66) | 0.996 |
+| **Silesia total** | 101,153 (1.474) | **97,051 (1.414)** | 0.959 |
+
+**Gates:** the 12 `cmp`-identical streams; `cargo test --release` 79/0;
+`enc_smoke_fuzz` green; `cargo fmt` + `clippy --all-targets -D warnings`
+clean both feature configs.
+
+**Still above 7zz on every member** — the both-axes flip rule is **not
+met**; the xzippy-side census rides exactly this landed shape.
+
 | Piece | Status |
 |---|---|
 | range decoder | ✅ (native, src/range_coder/decoder.rs) |
