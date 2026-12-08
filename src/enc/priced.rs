@@ -201,6 +201,13 @@ pub(crate) struct OptimalParser {
     /// Chain-walk depth for this tier's match searches.
     mf_depth: usize,
     nice_len: usize,
+    /// Adaptive nice (`LAZIPPY_ADAPTIVE_NICE`): sweep at 32 unless the
+    /// window's longest match reaches [`NICE_TRIGGER`]. Off = sweep at the
+    /// full nice length (the pre-adaptive shape, byte-identical).
+    adaptive_nice: bool,
+    /// The length cap this window's sweeps and recipes consult (decided at
+    /// the window's open).
+    sweep_nice: usize,
 
     /// The symbol this tier handed out last (the drive codes it right after
     /// the handoff), recorded with the pos-state it is coded at — the next
@@ -213,6 +220,12 @@ pub(crate) struct OptimalParser {
 /// 2026-12-06 census, depth 32 and the old 4×nice (384) default coded
 /// within 0.01% of each other while 32 walked faster.
 pub(crate) const TREE_DEPTH_DEFAULT: usize = 32;
+
+/// The adaptive-nice sweep length (7-Zip's own `-mx5` nice) and the point
+/// where a window's longest match raises the sweeps back to the full nice
+/// length (the repetitive shapes where 96 buys 8-17% of bytes).
+const NICE_SWEPT: usize = 32;
+const NICE_TRIGGER: usize = 32;
 
 impl OptimalParser {
     /// The match-finder walk depth this tier searches with.
@@ -249,6 +262,8 @@ impl OptimalParser {
                 mf_depth
             },
             nice_len,
+            adaptive_nice: std::env::var_os("LAZIPPY_ADAPTIVE_NICE").is_some(),
+            sweep_nice: nice_len,
             last_symbol: None,
         }
     }
@@ -341,6 +356,21 @@ impl OptimalParser {
                 return (len, d as i32 + REPS as i32);
             }
             main_len = len;
+        }
+
+        // Adaptive nice: this window's sweeps walk to the full nice length
+        // only when its longest immediate match already reaches the trigger
+        // (the repetitive shapes where 96 buys 8-17% of bytes); otherwise 32
+        // sweeps, 7-Zip's own cut. The finder walks and splices at the same
+        // cap from here on. The immediate early-outs above stay keyed to the
+        // full nice (a >=96 run needs no fold-over either way).
+        if self.adaptive_nice {
+            self.sweep_nice = if rep_lens[rep_best] >= NICE_TRIGGER || main_len >= NICE_TRIGGER {
+                self.nice_len
+            } else {
+                NICE_SWEPT.min(self.nice_len)
+            };
+            mf.set_nice(self.sweep_nice);
         }
 
         // Nothing to decide beyond a literal/shortrep recipe?
@@ -456,7 +486,7 @@ impl OptimalParser {
             crate::enc::attr::bump(&crate::enc::attr::P_WALK, 1);
             mf.find_matches(p, self.mf_depth, &mut self.matches);
             if self.matches.count > 0
-                && self.matches.lens[self.matches.count - 1] as usize >= self.nice_len
+                && self.matches.lens[self.matches.count - 1] as usize >= self.sweep_nice
             {
                 break;
             }
@@ -873,7 +903,7 @@ impl OptimalParser {
 
         // Otherwise try literal + long rep0 (two positions away).
         if !next_is_byte && match_byte != Some(cur_byte) && avail > MATCH_LEN_MIN {
-            let len2_limit = self.nice_len.min(avail - 1);
+            let len2_limit = self.sweep_nice.min(avail - 1);
             let len2 = if rep0 < pos {
                 mf.rep_len_capped(pos + 1, pos - rep0 - 1 + 1, len2_limit)
             } else {
@@ -904,7 +934,7 @@ impl OptimalParser {
 
         // ── the rep sweeps ──
         let mut start_len = MATCH_LEN_MIN;
-        let len_limit = avail.min(self.nice_len);
+        let len_limit = avail.min(self.sweep_nice);
         let rep_row_base = pos_state * len_span;
         for (rep, &rep_d) in cur_reps.iter().enumerate() {
             let d = rep_d as usize;
@@ -938,7 +968,7 @@ impl OptimalParser {
 
             // Rep + literal + rep0: the continuation of this same distance
             // one literal later.
-            let len2_limit = self.nice_len.min(avail.saturating_sub(len + 1));
+            let len2_limit = self.sweep_nice.min(avail.saturating_sub(len + 1));
             if len2_limit > 0 && d < pos {
                 let len2 = mf.rep_len_capped(pos + len + 1, pos - d - 1 + len + 1, len2_limit);
                 if len2 >= MATCH_LEN_MIN {
@@ -1030,7 +1060,7 @@ impl OptimalParser {
             // Match + literal + rep0, the rep0 continuing the same distance
             // after one modeled literal byte. (`len2_limit > 0` doubles as
             // the zero-guard the reference's get_match_len2 carries.)
-            let len2_limit = self.nice_len.min(avail.saturating_sub(len + 1));
+            let len2_limit = self.sweep_nice.min(avail.saturating_sub(len + 1));
             let len2 = if (dist as usize) < pos && len2_limit > 0 {
                 mf.rep_len_capped(pos + len + 1, pos - dist as usize - 1 + len + 1, len2_limit)
             } else {

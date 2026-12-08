@@ -200,6 +200,17 @@ impl MatchFinder {
         self.depth = depth;
     }
 
+    /// Retarget the walk-and-splice length cap. The priced tier's adaptive
+    /// nice (see `study/encode-priced-wall.md`) retunes it per pricing
+    /// window: 32 sweeps by default, the full nice length when the window's
+    /// longest match reaches the trigger. Insertions from then on splice at
+    /// the new precision (candidates stay byte-verified; the mixture is
+    /// what the size gate decides on).
+    #[inline]
+    pub(crate) fn set_nice(&mut self, nice_len: usize) {
+        self.nice_len = nice_len;
+    }
+
     #[inline]
     fn tree_mode(&self) -> bool {
         !self.son.is_empty()
