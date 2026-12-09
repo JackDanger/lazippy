@@ -78,6 +78,60 @@ extern "C" {
         dest_cap: usize,
         out_len: *mut usize,
     ) -> i32;
+    fn audit_7zip26_encode(
+        src: *const u8,
+        src_len: usize,
+        dict_size: u32,
+        dest: *mut u8,
+        dest_cap: usize,
+        props5: *mut u8,
+        body_len: *mut usize,
+    ) -> i32;
+    fn audit_7zip26_decode(
+        src: *const u8,
+        src_len: usize,
+        props5: *const u8,
+        dest: *mut u8,
+        dest_cap: usize,
+        out_len: *mut usize,
+    ) -> i32;
+    fn audit_xz58_encode(
+        src: *const u8,
+        src_len: usize,
+        dict_size: u32,
+        dest: *mut u8,
+        dest_cap: usize,
+        props5: *mut u8,
+        body_len: *mut usize,
+    ) -> i32;
+    fn audit_xz58_decode(
+        src: *const u8,
+        src_len: usize,
+        props5: *const u8,
+        dest: *mut u8,
+        dest_cap: usize,
+        out_len: *mut usize,
+    ) -> i32;
+    fn audit_7zip_encode_fb(
+        src: *const u8,
+        src_len: usize,
+        dict_size: u32,
+        dest: *mut u8,
+        dest_cap: usize,
+        props5: *mut u8,
+        body_len: *mut usize,
+        fb: i32,
+    ) -> i32;
+    fn audit_7zip26_encode_fb(
+        src: *const u8,
+        src_len: usize,
+        dict_size: u32,
+        dest: *mut u8,
+        dest_cap: usize,
+        props5: *mut u8,
+        body_len: *mut usize,
+        fb: i32,
+    ) -> i32;
 }
 
 fn failed(name: &str) -> LazippyError {
@@ -106,6 +160,64 @@ pub fn sevenzip_encode(input: &[u8], dict_size: u32) -> LazippyResult<(Vec<u8>, 
     };
     if rc != 0 {
         return Err(failed("audit_7zip_encode"));
+    }
+    out.truncate(body_len);
+    Ok((props5.to_vec(), out))
+}
+
+/// The comparison-validity row: the 25.01 leg at level 5 with the
+/// fast-bytes budget forced to `fb` (>= 0). Matched settings otherwise.
+pub fn sevenzip_encode_fb(
+    input: &[u8],
+    dict_size: u32,
+    fb: i32,
+) -> LazippyResult<(Vec<u8>, Vec<u8>)> {
+    let mut props5 = [0u8; 5];
+    let mut out = vec![0u8; out_cap(input.len())];
+    let mut body_len = 0usize;
+    let rc = unsafe {
+        audit_7zip_encode_fb(
+            input.as_ptr(),
+            input.len(),
+            dict_size,
+            out.as_mut_ptr(),
+            out.len(),
+            props5.as_mut_ptr(),
+            &mut body_len,
+            fb,
+        )
+    };
+    if rc != 0 {
+        return Err(failed("audit_7zip_encode_fb"));
+    }
+    out.truncate(body_len);
+    Ok((props5.to_vec(), out))
+}
+
+/// The comparison-validity row for the 26.06 pin: level 5, caller's dict,
+/// fast-bytes forced to `fb`.
+pub fn sevenzip26_encode_fb(
+    input: &[u8],
+    dict_size: u32,
+    fb: i32,
+) -> LazippyResult<(Vec<u8>, Vec<u8>)> {
+    let mut props5 = [0u8; 5];
+    let mut out = vec![0u8; out_cap(input.len())];
+    let mut body_len = 0usize;
+    let rc = unsafe {
+        audit_7zip26_encode_fb(
+            input.as_ptr(),
+            input.len(),
+            dict_size,
+            out.as_mut_ptr(),
+            out.len(),
+            props5.as_mut_ptr(),
+            &mut body_len,
+            fb,
+        )
+    };
+    if rc != 0 {
+        return Err(failed("audit_7zip26_encode_fb"));
     }
     out.truncate(body_len);
     Ok((props5.to_vec(), out))
@@ -231,6 +343,109 @@ pub fn liblzma_decode(stream: &[u8], props5: &[u8], out_len: usize) -> LazippyRe
     if got != out_len {
         return Err(LazippyError::Backend(format!(
             "liblzma decode produced {got} of {out_len} bytes"
+        )));
+    }
+    Ok(out)
+}
+
+/// 7-Zip 26.06 C SDK legs (`external/7zip-2606` @ `26.06` = d3296e3), the
+/// one-shot encode at the identical matched settings as the 25.01 row —
+/// the pin-skew check leg (`audit_bridge_2606.c`, `z726_`-prefixed
+/// symbols). Returns `(props5, body)`.
+pub fn sevenzip26_encode(input: &[u8], dict_size: u32) -> LazippyResult<(Vec<u8>, Vec<u8>)> {
+    let mut props5 = [0u8; 5];
+    let mut out = vec![0u8; out_cap(input.len())];
+    let mut body_len = 0usize;
+    let rc = unsafe {
+        audit_7zip26_encode(
+            input.as_ptr(),
+            input.len(),
+            dict_size,
+            out.as_mut_ptr(),
+            out.len(),
+            props5.as_mut_ptr(),
+            &mut body_len,
+        )
+    };
+    if rc != 0 {
+        return Err(failed("audit_7zip26_encode"));
+    }
+    out.truncate(body_len);
+    Ok((props5.to_vec(), out))
+}
+
+/// 7-Zip 26.06 C SDK decode: `LzmaDecode` one-call with `LZMA_FINISH_END`
+/// and the exactly-known out size — same contract as the 25.01 row.
+pub fn sevenzip26_decode(stream: &[u8], props5: &[u8], out_len: usize) -> LazippyResult<Vec<u8>> {
+    let mut out = vec![0u8; out_len];
+    let mut got = 0usize;
+    let rc = unsafe {
+        audit_7zip26_decode(
+            stream.as_ptr(),
+            stream.len(),
+            props5.as_ptr(),
+            out.as_mut_ptr(),
+            out.len(),
+            &mut got,
+        )
+    };
+    if rc != 0 {
+        return Err(failed("audit_7zip26_decode"));
+    }
+    if got != out_len {
+        return Err(LazippyError::Backend(format!(
+            "7zip26 decode produced {got} of {out_len} bytes"
+        )));
+    }
+    Ok(out)
+}
+
+/// liblzma (xz 5.8.5) `lzma_raw_encoder` at the same preset-6 matched
+/// settings as the 5.6.4 row — the pin-skew/GHSA-6237-3fq8-r2hg check leg
+/// (`audit_bridge_58.c`, `xz58_`-renamed symbols). Returns `(props5, body)`.
+pub fn liblzma58_encode(input: &[u8], dict_size: u32) -> LazippyResult<(Vec<u8>, Vec<u8>)> {
+    let mut props5 = [0u8; 5];
+    let mut out = vec![0u8; out_cap(input.len())];
+    let mut body_len = 0usize;
+    let rc = unsafe {
+        audit_xz58_encode(
+            input.as_ptr(),
+            input.len(),
+            dict_size,
+            out.as_mut_ptr(),
+            out.len(),
+            props5.as_mut_ptr(),
+            &mut body_len,
+        )
+    };
+    if rc != 0 {
+        return Err(failed("audit_xz58_encode"));
+    }
+    out.truncate(body_len);
+    Ok((props5.to_vec(), out))
+}
+
+/// liblzma 5.8.4 `lzma_raw_buffer_decode`: the one-shot raw LZMA1 decode,
+/// same contract (marker-stream termination) as the 5.6.4 row.
+pub fn liblzma58_decode(stream: &[u8], props5: &[u8], out_len: usize) -> LazippyResult<Vec<u8>> {
+    let mut out = vec![0u8; out_len];
+    let mut got = 0usize;
+    let rc = unsafe {
+        audit_xz58_decode(
+            stream.as_ptr(),
+            stream.len(),
+            props5.as_ptr(),
+            out.as_mut_ptr(),
+            out.len(),
+            &mut got,
+        )
+    };
+    if rc != 0 {
+        return Err(failed("audit_xz58_decode"));
+    }
+    if got != out_len {
+        return Err(LazippyError::Backend(format!(
+            "liblzma 5.8.4 decode produced {got} of {out_len} bytes"
         )));
     }
     Ok(out)

@@ -28,6 +28,18 @@ feature (`cargo bench --bench competitors --features ffi-anchor`).
 
 ## Inventory (the standing-rule receipt list)
 
+> **Pin-skew + inventory update, 2026-12-09:** the pins below carried the
+> audit; the same harness re-run against newer generations is receipted in
+> `study/adversarial-competitors.md` — 7-Zip 26.06 (`d3296e3`, the census
+> oracle pin), liblzma 5.8.5 (the 2026-12-03 security release), and three
+> post-audit pure-Rust decode engines (lzma-turbo 0.12.2, lzma-rust 0.1.7,
+> omnizip-lzma 0.21.118). Decode verdicts hold at every pin; the encode
+> rows moved (7-Zip 26.06 encode +20% vs 25.01 at identical bytes on
+> mixed; liblzma 5.8.5 +57% on mixed and a fp-row flip via 5.8.3's
+> `__builtin_prefetch` hash receipt) and the 25.01 mixed row is
+> nice_len-sensitive (flips to tie at fb 64). Treat the per-crate encode
+> margins below as pinned to the 25.01/5.6.4 generations.
+
 | class | representative | vendored source | provenance receipt |
 |---|---|---|---|
 | 7-Zip SDK C legs (BT4-class finder + asm decode legs) | 7-Zip 25.01 `C/LzmaEnc.c`+`LzmaDec.c`+`LzFind.c`+`LzFindOpt.c`, `Asm/arm64/LzmaDecOpt.S` decode leg | `external/7zip` @ tag `25.01` | the same tree `scripts/encode_census/build_twin.sh` builds the census twin from |

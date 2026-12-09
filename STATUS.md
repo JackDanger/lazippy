@@ -1,5 +1,22 @@
 # lazippy STATUS
 
+**Adversarial competitor hunt (2026-12-09):**
+`study/adversarial-competitors.md` — the confidence audit re-run at the
+pins it could not have been run against: 7-Zip 26.06 (the census oracle
+pin), liblzma 5.8.5 (the 2026-12-03 security release), plus three
+post-audit pure-Rust decode engines (lzma-turbo 0.12.2, lzma-rust 0.1.7,
+omnizip-lzma 0.21.118), the C legs raised to our search budget (fb 64),
+and cross-source decode (their stream, not ours). Decode claim holds
+everywhere: tie vs 7-Zip's asm leg at both pins, ours-under against
+liblzma generations (1.33–1.78×), lzma-turbo is ours-under on
+mixed/text and tie on fp, all Rust classes ours-under. The encode rows
+aged: 7-Zip 26.06 encodes mixed ~20% faster than 25.01 at identical
+stream bytes (the flagged row deepens +26.4% → +47.8%) and liblzma
+5.8.5 carries a +57% mixed and a fp-row flip (upstream's
+`__builtin_prefetch` hash rows, absent in 5.6.4) — receipted with the
+code-level mechanism and the noisy-window story (two-window rule held
+only after a sole-tenant re-run).
+
 **Confidence audit (2026-12-08):** `study/confidence-audit-lazippy.md` —
 the audit GRID (decode + encode) against the 7-Zip 25.01 C SDK legs,
 liblzma 5.6.4, p7zip 16.02, lzma-rs 0.3.0 and lzma-rust2 (0.16.5 + 0.26.0),

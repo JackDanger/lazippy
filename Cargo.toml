@@ -20,6 +20,17 @@ lzma-rs = { path = "external/lzma-rs", optional = true }
 # Audit-only competitor: the lzma-rust2 ecosystem class at its current
 # release (0.26.0), beside the crate's own 0.16.5 backend vintage.
 lzma-rust2-26 = { path = "external/lzma-rust2-26", package = "lzma-rust2", optional = true }
+# Audit-only competitor (bench-only, behind the `ffi-anchor` feature): the
+# lzma-turbo inventory check — a post-audit crates.io crate porting the
+# 7-Zip decode loop (hand asm on aarch64/x86_64 included) to pure Rust.
+# Raw LZMA1 decode only: no defaults, no AWS-LC, no build script.
+lzma-turbo = { version = "=0.12.2", default-features = false, features = ["std", "asm"], optional = true }
+# Audit-only competitors (bench-only, behind `ffi-anchor`): two more pure
+# Rust decode engines beyond the audited inventory — dyz1990's tukaani-xz-
+# for-java port `lzma-rust` (0.1.7) and the omnizip Ruby-reference port
+# (0.21.118, decode-side only).
+lzma-rust = { version = "=0.1.7", optional = true }
+omnizip-lzma = { version = "=0.21.118", default-features = false, optional = true }
 
 # Cross-checked against the lzma-rust2 reference backend's shipped asm:
 # `decode_direct_bits` reads straight from the input slice with the read
@@ -46,7 +57,7 @@ enc-attr = []
 # (7-Zip SDK 25.01 / xz 5.6.4 liblzma / p7zip 16.02, see external/) and
 # activates the lzma-rs path dev-dependency. Bench-only; the production path
 # stays pure Rust and the API surface is untouched.
-ffi-anchor = ["dep:lzma-rs", "dep:lzma-rust2-26"]
+ffi-anchor = ["dep:lzma-rs", "dep:lzma-rust2-26", "dep:lzma-turbo", "dep:lzma-rust", "dep:omnizip-lzma"]
 
 [dev-dependencies]
 criterion = { version = "0.5", features = ["html_reports"] }

@@ -80,10 +80,13 @@ extern int lz16_LzmaDecode(unsigned char *dest, size_t *destLen,
 
 /* Shared for both C SDKs: encode with the audit's matched settings —
  * level 5 (the SDKs' own level-5 parse class), caller's dict, lc/lp/pb
- * 3/0/2, no end marker. props5 receives the SDK's own 5-byte props blob. */
+ * 3/0/2, no end marker. props5 receives the SDK's own 5-byte props blob.
+ * fb_override < 0 keeps the SDK's own level-default value; >= 0 replaces
+ * it (the comparison-validity legs, e.g. fb 64 = our greedy's nice 96
+ * class against their level-5 default 32). */
 static int sdk_encode(int which, const uint8_t *src, size_t src_len,
                       uint32_t dict_size, uint8_t *dest, size_t dest_cap,
-                      uint8_t *props5, size_t *body_len) {
+                      uint8_t *props5, size_t *body_len, int fb_override) {
   size_t dest_len = dest_cap;
   size_t props_size = 5;
   int rc;
@@ -96,6 +99,9 @@ static int sdk_encode(int which, const uint8_t *src, size_t src_len,
     p.lp = 0;
     p.pb = 2;
     p.writeEndMark = 0;
+    if (fb_override >= 0) {
+      p.fb = fb_override;
+    }
     rc = LzmaEncode(dest, &dest_len, src, src_len, &p, props5, &props_size,
                     0, NULL, &g_Alloc, &g_BigAlloc);
   } else { /* p7zip 16.02 */
@@ -122,14 +128,24 @@ int audit_7zip_encode(const uint8_t *src, size_t src_len, uint32_t dict_size,
                       uint8_t *dest, size_t dest_cap, uint8_t *props5,
                       size_t *body_len) {
   return sdk_encode(0, src, src_len, dict_size, dest, dest_cap, props5,
-                    body_len);
+                    body_len, -1);
+}
+
+/* The comparison-validity entry point: same row, the 25.01 fast-bytes
+ * budget forced to `fb` (the audit's nice_len check at OUR disadvantage
+ * classes). */
+int audit_7zip_encode_fb(const uint8_t *src, size_t src_len,
+                         uint32_t dict_size, uint8_t *dest, size_t dest_cap,
+                         uint8_t *props5, size_t *body_len, int fb) {
+  return sdk_encode(0, src, src_len, dict_size, dest, dest_cap, props5,
+                    body_len, fb);
 }
 
 int audit_p7zip_encode(const uint8_t *src, size_t src_len, uint32_t dict_size,
                        uint8_t *dest, size_t dest_cap, uint8_t *props5,
                        size_t *body_len) {
   return sdk_encode(1, src, src_len, dict_size, dest, dest_cap, props5,
-                    body_len);
+                    body_len, -1);
 }
 
 /* finishMode=1 (LZMA_FINISH_END) with the dest cap set to the exactly-known
