@@ -149,3 +149,13 @@ the decision-bit asm-goto shape and the two literal-row base pointers
 (both measured NO-GO on the sibling's box, carried as its step 3) — worth
 one re-measure on fp specifically if a future audit regression is
 reported on literal-dense shapes.
+
+## Provenance note (E1, 2026-12-09)
+
+The first landing of this receipt (PR #25) printed its window medians only
+in-receipt and committed no raw output; the receipts auditor's E1
+(`7zippy study/adversarial-receipts.md`, PR #97) flags exactly that. Both
+windows were walked again at med-of-4 in the superseding re-read of this
+same study (lazippy#26) and the standing grid's raw outputs now commit
+under `study/raw/` at future landings (the family rule adopted from that
+audit). No number in this receipt changes.
