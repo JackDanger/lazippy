@@ -93,9 +93,9 @@ jobs:
             echo "LAZIPPY_AUDIT_SHAPES=mixed" >> "$GITHUB_ENV"
           fi
 
-      # harness builds expect GNU binutils (objcopy renames the p7zip
-      # symbols so the two SDK generations link side by side); macOS
-      # runners carry BSD nm and no objcopy.
+      # The ffi-anchor build parses the p7zip objects with `nm -g
+      # --defined-only`; GNU nm (brew binutils) keeps that flag surface
+      # uniform across the two runner families.
       - name: binutils on macOS
         if: runner.os == 'macOS'
         run: |
