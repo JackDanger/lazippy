@@ -107,11 +107,49 @@ fn build_ffi_anchor() {
     }
 
     // ---- p7zip 16.02 ----
+    let is_macos = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos");
     let mut p7_objs = Vec::new();
     for name in ["LzmaEnc.c", "LzmaDec.c", "LzFind.c", "Alloc.c"] {
         println!("cargo:rerun-if-changed={p7_dir}/C/{name}");
         let obj = p7.join(name.replace(".c", ".o"));
-        p7_objs.push(leg(p7_dir, name, &obj, &["-D_7ZIP_ST"]));
+        if !is_macos {
+            p7_objs.push(leg(p7_dir, name, &obj, &["-D_7ZIP_ST"]));
+        } else {
+            // GNU objcopy rewrites Mach-O's `__compact_unwind` sections into
+            // shapes Apple ld rejects (link fails in all four objects), so
+            // on Darwin the lz16_ prefix rides the compile instead: build a
+            // provisional object for the symbol map, then re-compile with
+            // one `-D<sym>=lz16_<sym>` per externally-defined symbol.
+            let pre = p7.join(format!("{}.pre", name.replace(".c", ".o")));
+            leg(p7_dir, name, &pre, &["-D_7ZIP_ST"]);
+            let mut defines: Vec<String> = Vec::new();
+            let output = Command::new("nm")
+                .args(["-g", "--defined-only"])
+                .arg(&pre)
+                .output()
+                .expect("nm");
+            for line in String::from_utf8_lossy(&output.stdout).lines() {
+                let mut parts = line.split_whitespace();
+                let _addr = parts.next();
+                let _kind = parts.next();
+                match parts.next() {
+                    Some(n)
+                        if !n.is_empty()
+                            && !n.starts_with("lz16_")
+                            && !matches!(n, "__bss_start" | "_edata" | "_end") =>
+                    {
+                        defines.push(format!("-D{n}=lz16_{n}"));
+                    }
+                    _ => {}
+                }
+            }
+            let define_refs: Vec<&str> = defines.iter().map(String::as_str).collect();
+            let mut extra: Vec<&str> = vec!["-D_7ZIP_ST"];
+            extra.extend(define_refs);
+            leg(p7_dir, name, &obj, &extra);
+            let _ = std::fs::remove_file(&pre);
+            p7_objs.push(obj);
+        }
     }
 
     // Prefix every externally-defined p7zip symbol with `lz16_` so the two
@@ -143,19 +181,21 @@ fn build_ffi_anchor() {
             }
         }
     }
-    let mut map = String::new();
-    for (old, new) in &syms {
-        map.push_str(&format!("{old} {new}\n"));
-    }
-    let map_path = obj_dir.join("p7zip-rename-map.txt");
-    std::fs::write(&map_path, &map).expect("write p7zip rename map");
-    for obj in &p7_objs {
-        run(
-            Command::new("objcopy")
-                .arg(format!("--redefine-syms={}", map_path.display()))
-                .arg(obj),
-            "objcopy p7zip symbol prefix",
-        );
+    if !is_macos {
+        let mut map = String::new();
+        for (old, new) in &syms {
+            map.push_str(&format!("{old} {new}\n"));
+        }
+        let map_path = obj_dir.join("p7zip-rename-map.txt");
+        std::fs::write(&map_path, &map).expect("write p7zip rename map");
+        for obj in &p7_objs {
+            run(
+                Command::new("objcopy")
+                    .arg(format!("--redefine-syms={}", map_path.display()))
+                    .arg(obj),
+                "objcopy p7zip symbol prefix",
+            );
+        }
     }
 
     // ---- the bridge ----
