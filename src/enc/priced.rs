@@ -201,6 +201,12 @@ pub(crate) struct OptimalParser {
     /// Chain-walk depth for this tier's match searches.
     mf_depth: usize,
     nice_len: usize,
+    /// `LAZIPPY_PRICE_AMORT`: the amortized-refresh prototype — recomputed
+    /// price rows stage in a scratch buffer and only changed cells store
+    /// (same cadence, same values, byte-identical; off = the main shape).
+    amort_refresh: bool,
+    /// The amort route's staging row for [`OptimalParser::price_len_row_scratch`].
+    scratch_len_row: Vec<u32>,
     /// Adaptive nice (`LAZIPPY_ADAPTIVE_NICE`): sweep at 32 unless the
     /// window's longest match reaches [`NICE_TRIGGER`]. Off = sweep at the
     /// full nice length (the pre-adaptive shape, byte-identical).
@@ -265,6 +271,8 @@ impl OptimalParser {
             adaptive_nice: std::env::var_os("LAZIPPY_ADAPTIVE_NICE").is_some(),
             sweep_nice: nice_len,
             last_symbol: None,
+            amort_refresh: std::env::var_os("LAZIPPY_PRICE_AMORT").is_some(),
+            scratch_len_row: Vec::new(),
         }
     }
 
@@ -652,10 +660,41 @@ impl OptimalParser {
     }
 
     /// Rebuild the two length-price rows of one pos-state from the live
-    /// trees.
+    /// trees. With `LAZIPPY_PRICE_AMORT` engaged the recomputed values are
+    /// staged in a scratch row and only the cells whose value changed get
+    /// stored — the table keeps its counter cadence, so every consult sees
+    /// the same values either way (byte-identical by construction); the
+    /// amortization's only possible upside is the store-bound share of the
+    /// refresh.
     fn refresh_len_row(&mut self, pos_state: usize, engine: &Engine) {
+        #[cfg(feature = "enc-attr")]
+        crate::enc::attr::bump(&crate::enc::attr::LEN_REFRESH_CALLS, 1);
+        if !self.amort_refresh {
+            let match_trees = engine.match_len_trees(pos_state);
+            self.price_len_row(
+                pos_state,
+                match_trees.choice,
+                match_trees.low,
+                match_trees.mid,
+                match_trees.high,
+                true,
+            );
+            let rep_trees = engine.rep_len_trees(pos_state);
+            self.price_len_row(
+                pos_state,
+                rep_trees.choice,
+                rep_trees.low,
+                rep_trees.mid,
+                rep_trees.high,
+                false,
+            );
+            return;
+        }
+        let span = self.len_prices_span;
+        self.scratch_len_row.clear();
+        self.scratch_len_row.resize(span, 0);
         let match_trees = engine.match_len_trees(pos_state);
-        self.price_len_row(
+        self.price_len_row_scratch(
             pos_state,
             match_trees.choice,
             match_trees.low,
@@ -663,8 +702,12 @@ impl OptimalParser {
             match_trees.high,
             true,
         );
+        Self::commit_scratch_row(
+            &mut self.match_len_prices[pos_state * span..(pos_state + 1) * span],
+            &self.scratch_len_row,
+        );
         let rep_trees = engine.rep_len_trees(pos_state);
-        self.price_len_row(
+        self.price_len_row_scratch(
             pos_state,
             rep_trees.choice,
             rep_trees.low,
@@ -672,6 +715,64 @@ impl OptimalParser {
             rep_trees.high,
             false,
         );
+        Self::commit_scratch_row(
+            &mut self.rep_len_prices[pos_state * span..(pos_state + 1) * span],
+            &self.scratch_len_row,
+        );
+    }
+
+    /// The amort route's staging copy: cells whose recomputed value equals
+    /// the committed one are not stored again.
+    fn commit_scratch_row(row: &mut [u32], scratch: &[u32]) {
+        #[cfg(feature = "enc-attr")]
+        {
+            let mut changed = 0u64;
+            let mut same = 0u64;
+            for (cell, scratch) in row.iter_mut().zip(scratch.iter()) {
+                if *cell == *scratch {
+                    same += 1;
+                } else {
+                    changed += 1;
+                    *cell = *scratch;
+                }
+            }
+            crate::enc::attr::bump(&crate::enc::attr::LEN_ROW_CHANGED, changed);
+            crate::enc::attr::bump(&crate::enc::attr::LEN_ROW_UNCHANGED, same);
+        }
+        #[cfg(not(feature = "enc-attr"))]
+        for (cell, from) in row.iter_mut().zip(scratch.iter()) {
+            if *cell != *from {
+                *cell = *from;
+            }
+        }
+    }
+
+    fn price_len_row_scratch(
+        &mut self,
+        _pos_state: usize,
+        choice: &[u16; 2],
+        low: &[u16; 8],
+        mid: &[u16; 8],
+        high: &[u16; 256],
+        _for_match: bool,
+    ) {
+        let row: &mut Vec<u32> = &mut self.scratch_len_row;
+        let span = self.len_prices_span;
+        row.clear();
+        row.resize(span, 0);
+        let choice0_zero = get_bit_price(choice[0], 0);
+        for (s, cell) in row.iter_mut().take(8).enumerate() {
+            *cell = choice0_zero + get_bit_tree_price(low, s as u32);
+        }
+        let choice0_one = get_bit_price(choice[0], 1);
+        let choice1_zero = get_bit_price(choice[1], 0);
+        for (s, cell) in row.iter_mut().enumerate().skip(8).take(8) {
+            *cell = choice0_one + choice1_zero + get_bit_tree_price(mid, (s - 8) as u32);
+        }
+        let choice1_one = get_bit_price(choice[1], 1);
+        for (s, cell) in row.iter_mut().enumerate().skip(16) {
+            *cell = choice0_one + choice1_one + get_bit_tree_price(high, (s - 16) as u32);
+        }
     }
 
     fn price_len_row(
