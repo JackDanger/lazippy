@@ -93,6 +93,15 @@ jobs:
             echo "LAZIPPY_AUDIT_SHAPES=mixed" >> "$GITHUB_ENV"
           fi
 
+      # harness builds expect GNU binutils (objcopy renames the p7zip
+      # symbols so the two SDK generations link side by side); macOS
+      # runners carry BSD nm and no objcopy.
+      - name: binutils on macOS
+        if: runner.os == 'macOS'
+        run: |
+          brew install binutils
+          echo "$(brew --prefix)/opt/binutils/bin" >> "$GITHUB_PATH"
+
       - name: Run the short grid
         env:
           LAZIPPY_AUDIT_REPS: ${{ inputs.reps || 5 }}
@@ -100,11 +109,14 @@ jobs:
         run: |
           lanes="${LANES:-decode}"
           if [ "$lanes" = "all" ]; then filter=""; else filter="^decode/"; fi
-          LAZIPPY_AUDIT_SHAPES="${LAZIPPY_AUDIT_SHAPES}" \
-            cargo bench --bench competitors --features ffi-anchor -- "$filter"
+          # LAZIPPY_AUDIT_SHAPES is unset when the corpora staged cleanly;
+          # exporting it empty would ask benches/competitors.rs for the ""-shape
+          # and run zero rows.
+          cargo bench --bench competitors --features ffi-anchor -- "$filter"
 
       - name: Print medians + margins
         run: |
+          set -o pipefail
           python3 - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
           import glob, json, os, subprocess, sys
 
@@ -120,7 +132,9 @@ jobs:
           print("_Informational only — runner boxes are noisy shared hosts; treat every cell against a stated noise band (box-era norms ~5-10%; this table states margins explicitly). Verdict-class claims need >= 2 windows._\n")
 
           grid = {}
-          for est in glob.glob("target/criterion/*/new/estimates.json"):
+          for est in glob.glob("target/criterion/*/*/new/estimates.json") + glob.glob(
+              "target/criterion/*/*/*/new/estimates.json"
+          ):
               grp, fn = est.split(os.sep)[-4:-2]
               lane, _, shape = grp.partition("_")
               if lane not in ("decode", "encode") or shape not in SHAPES:
