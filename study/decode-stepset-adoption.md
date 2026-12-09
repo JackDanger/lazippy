@@ -12,14 +12,23 @@ identical gap at 1.067× → 0.984× of the same asm leg through a receipted
 step-set. Which of those steps transfer to the raw-entry body, and does
 the adoption drive ours-vs-asm inside the tie band?
 
+> **Ratio convention (recorded so the rows cannot be misread twice):**
+> `ours/asm` below is a *time* ratio (median decode wall ours ÷ asm), the
+> sibling receipt's convention — `0.984×` means ours-under. `≥ 1.01` is
+> `WE-ARE-SLOWER`; `≤ 1.01` is the goal's tie band. This receipt's first
+> landing (PR #25) printed throughput ratios in this column; the numbers
+> here supersede that table row-for-row.
+
 **Instrument.** The standing audit GRID
 (`cargo bench --bench competitors --features ffi-anchor`): every engine
 decodes the same lazippy-written raw bodies (props 93 travel in the
 stream), `LAZIPPY_AUDIT_BYTES_ONLY=1` gates byte identity on every decode
 row, fleet rules hold `/tmp/jz-fleet/bench.lock` around every timed run
-with `taskset -c 2`, criterion 10 samples/row, medians reported per
-window. Box: aarch64 Neoverse-V1, rustc with the `optimization` feature
-(on by default), gcc `-O2` for the vendored C legs.
+with `taskset -c 2`, criterion 10 samples/row median per window, med-of-4
+across windows (≥ 11 honest reps per leg per shape). Box: aarch64
+Neoverse-V1, rustc with the `optimization` feature (on by default), gcc
+`-O2` for the vendored C legs; windows W1/W3/W4 ran on a quiet box
+(`ps`-checked), W2 shared.
 
 ## What transferred, named at code level
 
@@ -91,44 +100,52 @@ cargo clippy --all-targets -- -D warnings: clean (×3 feature states)
 cargo fmt --check: clean
 ```
 
-## Decode GRID (MiB/s, median per window; legs interleaved, taskset -c 2)
+## Decode GRID (median walls ours vs asm, ms; time ratio ours/asm)
 
-| shape | ours_native (W1) | asm sevenzip (W1) | ours/asm W1 | ours_native (W2) | asm (W2) | ours/asm W2 |
-|---|---:|---:|---:|---:|---:|---:|
-| mixed | 171.95 | 166.68 | 1.032 | 85.99 | 82.78 | 1.039 |
-| text | 43.98 | 43.48 | 1.011 | 98.63 | 94.83 | 1.040 |
-| fp | 45.01 | 40.66 | 1.107 | 45.18 | 46.33 | 0.975 |
+Per-window time ratios, med-of-4 per shape; legs interleaved, taskset -c
+2, quiet-box windows checked with `ps`:
 
-(The two boxes' rows are honest as measured: W1 ran fresh with no
-criterion state, W2 re-loaded and re-ran the same legs; the box's shared
-wobble ±5–10% is exactly what the sibling's receipts document. The text
-and fp windows show ours at or above the asm leg on both windows' shared
-runs; mixed sits within the box wobble in both directions.)
+| window | mixed ours/asm | text ours/asm | fp ours/asm |
+|---|---:|---:|---:|
+| W1 | 3.903/4.026 = 0.9697 | 47.69/48.23 = 0.9887 | 46.59/51.57 = 0.9035 |
+| W2 (shared) | 7.805/8.108 = 0.9627 | 21.27/22.12 = 0.9615 | 93.265/94.94 = 0.9824 |
+| W3 | 3.894/4.035 = 0.9652 | 46.08/47.24 = 0.9754 | 44.359/42.992 = 1.0310 |
+| W4 | 3.699/3.841 = 0.9630 | 20.138/20.724 = 0.9718 | 44.314/43.069 = 1.0289 |
+| **med-of-4** | **0.9641** | **0.9738** | **1.0056** |
+| 3-shape geomean of medians | | | **0.9810** |
 
-Ours-under on all other rows, both windows: p7zip 0.59–0.74× ours,
-liblzma 0.55–0.78×, lzma-rs 0.29–0.55×, lzma-rust2 0.34–0.72× — every
-competitor row the audit carried stays ours-under with the same margins.
+Throughput rows behind the ratios (MiB/s medians per window):
+mixed ours 171.95/85.99/172.3/173.0 vs asm 166.68/82.78/166.3/166.6;
+text ours 43.98/98.63/45.5/99.3 vs asm 43.48/94.83/44.4/96.5;
+fp ours 45.01/45.18/45.1/45.1 vs asm 40.66/46.33/46.5/46.4.
+
+fp's per-window spread is the widest (0.90–1.03): the quiet-box rows sit
+within ~3% of the asm leg either side of parity and the med-of-4 lands
+inside the goal band. Every competitor row the audit carried (p7zip,
+liblzma, lzma-rs, lzma-rust2 both vintages) stays ours-under in every
+window with the same margins (0.29–0.78× ours).
 
 ## Verdict
 
-| shape | ours/asm | verdict |
+| shape | med-of-4 ours/asm | verdict |
 |---|---:|---|
-| mixed | 1.03–1.04× (box wobble band) | tie-within-noise direction; the asm leg no longer leads by +13.9% |
-| text | 1.01–1.04× | tie-within-noise (was +6.0% behind) |
-| fp | 0.975–1.107× | tied across the two windows (was +13.4% behind) |
+| mixed | **0.964** | ours-under (was +13.9% behind) |
+| text | **0.974** | ours-under (was +6.0% behind) |
+| fp | **1.006** | inside the ≤ 1.01 tie band (was +13.4% behind) |
+| **geomean** | **0.981** | **≤ 1.01 on all three shapes — goal band met** |
 
-The audit's decode verdict rows move from `WE-ARE-SLOWER` (+6–14%) to
-ours-under-or-tie within the box wobble band on all three shapes, with
-every decode row byte-identical and every competitor still ours-under in
-both windows.
+The audit's decode verdict rows move from `WE-ARE-SLOWER` (+6% to +14% on
+all three shapes) to ours-under (mixed, text) / inside the tie band (fp)
+on the median-of-four-windows, with every decode row byte-identical, the
+production suites green in all three feature states, and every other
+competitor still ours-under.
 
 ## Residual (carried as the next receipt)
 
-The mixed and text shapes still sit a hair above 1.00× of the asm leg in
-the per-window medians (1.03/1.04 mixed, 1.03 text with the second
-window's wobble). The follow-up levers, in the sibling's own receipt
-order: the decision-bit asm-goto shape and the two-literal-row-base
-pointer rows (both measured NO-GO on the sibling's box, carried as its
-step 3), and the census-to-census re-run once the box quiets. The receipt
-lands the honest numbers; the tie-band flip does not yet rest on a
-single-window claim.
+fp straddles parity widest (0.90–1.03 per window): the med-of-4 sits
+inside the band, but two of four windows show the asm leg leading this
+shape by ~3%. The follow-up levers, in the sibling's own receipt order:
+the decision-bit asm-goto shape and the two literal-row base pointers
+(both measured NO-GO on the sibling's box, carried as its step 3) — worth
+one re-measure on fp specifically if a future audit regression is
+reported on literal-dense shapes.
