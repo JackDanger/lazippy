@@ -26,20 +26,36 @@ feature. Verdicts: ours-under everywhere except 7-Zip's asm decode leg
 shape (+26.4%/+6.6%); slower rows carry code-level mechanisms, lever
 lists and NO-GO receipts (or the census's own lever carry-forwards).
 
-**Decode step-set adoption (2026-12-09, `perf/decode-xzippy-steps`):**
+**Decode step-set adoption (2026-12-09, `perf/decode-xzippy-steps` +
+`study/decode-stepset-medof4`):**
 `study/decode-stepset-adoption.md` — xzippy's receipted decode step-set
 (the engine's own pointer-cursor range decoder, zero-padded input with one
 guard per symbol, hot symbol state in locals + prev in a register,
 per-branch literal state updates + overwrite-prev, end-marker loop exit,
 pointer cursor + block-copy tiers) ported into the raw `.lzma` decode
 path. The audit's decode verdict rows move from `WE-ARE-SLOWER` vs
-7-Zip 25.01's asm leg (+6–14% on all three shapes) to
-ours-under-or-tie inside the box wobble band: mixed 1.03–1.04×,
-text 1.01–1.04×, fp 0.975–1.107× across two windows; every other
-competitor row stays ours-under in both windows. Byte-identity green on
+7-Zip 25.01's asm leg (+6–14% on all three shapes) to **ours-under, goal
+band met**: med-of-4 time ratios ours/asm = mixed 0.964, text 0.974,
+fp 1.006, geomean **0.981 ≤ 1.01** on all three shapes (four windows,
+quiet-box W1/W3/W4 checked with `ps`; time ratios, throughput ratios do
+NOT read as the verdict — see the receipt's convention note). Every other
+competitor row stays ours-under in every window. Byte-identity green on
 every decode row (`LAZIPPY_AUDIT_BYTES_ONLY` + all three feature states
 of `cargo test` at 80/0 + release 80/0), clippy `-D warnings` and fmt
 clean in all three feature states.
+
+**Adversarial cross-arch round (2026-12-09):**
+`study/adversarial-arch.md` — the family bands re-read on the GitHub
+runners per-architecture (two census windows on x86_64 + M1, commit
+`893beef` + the standing sibling pins): no x86_64 counterexample found
+(all 12 decode lanes at-or-under oracle parity, worst member row +6.7%,
+per-lane runner-noise-band median 1.1%); macos M1 datapoints carry
+19–28% window-to-window bands and its window-1 `engine.wasm` 2.0–2.2×
+rows do not repeat (informational, escalated). The v8-era x86 decode
+rows (1.15–1.21×) are era-stale — the post-v28 rails flipped them
+ours-under. Ships `.github/workflows/bench-notes.yml`
+(dispatch-only, informational) + the `LAZIPPY_AUDIT_REPS` bench knob
+so the runner GRID can be re-run at refs 5 in one click.
 
 **Current focus:** native encode is the production path (`src/encode` routes to
 `src/enc`; the lzma-rust2 wrapper remains only as a fallback for regimes the

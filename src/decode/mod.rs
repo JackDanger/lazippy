@@ -48,6 +48,41 @@ pub fn decode(input: &[u8]) -> LazippyResult<Vec<u8>> {
     }
 }
 
+/// Plausibility gate for the sized decode path (the SIZED_OUTPUT_CAP analog
+/// of `UNSIZED_OUTPUT_CAP`, to-be-checked BEFORE any allocation).
+///
+/// The header's declared `uncompressed_size` is pure claim: a crafted 20-byte
+/// stream declaring 68 GiB asks for a huge `Vec::with_capacity` (process
+/// abort) or, when allocatable, a minutes-long walk — while 7zz rejects the
+/// same claims outright (`Data Error`). LZMA's honest expansion bound is the
+/// rep0 ladder: one match symbol emits ≤ 273 bytes and costs ≥ ~1.25 bytes of
+/// input, so any stream whose declared size exceeds the compressed length by
+/// the 4096× ratio cap is not a stream an encoder could have produced — good
+/// zero-class streams sit far under it (64 KiB of zeros decodes from ~40
+/// bytes, ratio ≈ 1638). Both bounds together keep every honest stream and
+/// every crafted claim lands as a plain error, never an abort.
+pub const SIZED_EXPANSION_LIMIT: usize = 1 << 12;
+pub const SIZED_OUTPUT_CAP: usize = 1 << 40;
+
+fn check_sized_plausibility(uncompressed_size: usize, input_len: usize) -> LazippyResult<()> {
+    if uncompressed_size > SIZED_OUTPUT_CAP {
+        return Err(LazippyError::range_coder(format!(
+            "declared uncompressed size {uncompressed_size} exceeds the {} cap",
+            SIZED_OUTPUT_CAP
+        )));
+    }
+    let allowed = input_len
+        .saturating_mul(SIZED_EXPANSION_LIMIT)
+        .saturating_add(SIZED_OUTPUT_CAP.min(1 << 20));
+    if uncompressed_size > allowed {
+        return Err(LazippyError::range_coder(format!(
+            "declared uncompressed size {uncompressed_size} is implausible for a {}-byte stream (LZMA expansion limit {}x)",
+            input_len, SIZED_EXPANSION_LIMIT
+        )));
+    }
+    Ok(())
+}
+
 /// Decompress raw LZMA data (no `.lzma` header) using a 7z-style 5-byte props blob.
 ///
 /// `props_bytes` must be exactly 5 bytes: [props_byte(1)] [dict_size_le(4)].
@@ -117,6 +152,7 @@ fn decode_sized(
     dict_size: u32,
     uncompressed_size: usize,
 ) -> LazippyResult<Vec<u8>> {
+    check_sized_plausibility(uncompressed_size, input.len())?;
     validate_dict_size(dict_size)?;
     let mut engine = Engine::new(lc, lp, pb)?;
     let mut rc = RangeDecoder::new(input)?;
@@ -212,5 +248,52 @@ mod tests {
             err.to_string().contains("output cap"),
             "the error must be the cap error, got: {err}"
         );
+    }
+
+    #[test]
+    fn sized_declared_size_beyond_plausibility_errors_without_allocating() {
+        // The adversarial-gates L1 class (7zippy fuzz/crashes/
+        // lazippy_sized_huge_declared_length_01.bin, PR #101): a 20-byte
+        // .lzma header declaring ~1.1 TiB must land as a plain error before
+        // any allocation, mirroring 7zz's immediate `Data Error`.
+        let mut body = vec![0x5du8]; // props byte (lc3/lp0/pb2 class shapes vary by tail bits)
+        body.extend_from_slice(&(1u32 << 22).to_le_bytes()); // dict 8 MiB? no — any placed dict
+        body.extend_from_slice(&0x0100_0000_0100u64.to_le_bytes()); // the crafted 68 GiB claim
+        body.extend_from_slice(&[0x00u8; 6]);
+        let err = decode(&body).expect_err("an implausible claim must error");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("implausible") || msg.contains("exceeds the"),
+            "must be the plausibility error, got: {msg}"
+        );
+    }
+
+    #[test]
+    fn decode_7z_folder_claim_errors_on_implausible_unpack_size() {
+        // The adversarial-gates L2 class (7zippy fuzz/crashes/
+        // 7z_lzma_folder_claimed_size_01.7z): the umbrella route —
+        // decode_7z with the folder's claimed unpack size — must reject a
+        // 2^34 claim against a byte-scale body instead of minutes-walking.
+        let body = vec![0x00u8; 97];
+        let err = decode_7z(&body, &[0x5d, 0x00, 0x00, 0x81, 0x00], 1u64 << 34)
+            .expect_err("a 97-byte stream cannot honestly decode to 17 GiB");
+        assert!(err.to_string().contains("implausible"));
+    }
+
+    #[test]
+    fn sized_zero_storm_still_passes_the_plausibility_gate() {
+        // A genuine zeros-class stream must pass the gate: encode 1 MiB of
+        // zeros (the most compressible honest class — its ratio sits well
+        // under the gate), round-trip through the public decode, and assert
+        // byte identity. If the gate were too tight, this would fail even
+        // though the stream is valid.
+        let plaintext = vec![0u8; 1 << 20];
+        let encoded =
+            crate::enc::encode_lzma(&plaintext, 3, 0, 2, 1 << 23).expect("zeros encode ok");
+        // The honest ratio is ~1600x: 1 MiB from well under 1 KiB.
+        assert!(encoded.len() < 4096, "zeros must compress far below 4 KiB");
+        let decoded = decode(&encoded).expect("the gate must pass an honest stream");
+        assert_eq!(decoded.len(), plaintext.len());
+        assert_eq!(decoded, plaintext);
     }
 }

@@ -1,0 +1,189 @@
+name: bench-notes (informational)
+
+# The cross-arch runner leg of the confidence GRID: dispatch-only, never a
+# required check. Runs the SHORT grid (decode rows, the three audit shapes)
+# on the two runner architectures and prints per-row medians + explicit
+# ours-vs-competitor margins into the job summary. Runner boxes are noisy
+# shared hosts — every row these jobs print must be read against a stated
+# noise band, verdict-class claims only from >= 2 windows.
+#
+# `LAZIPPY_AUDIT_REPS` scales the criterion measurement windows (criterion
+# floors sample_size at 10, so reps 5 means half windows, same 10-sample
+# median shape as the audit receipts).
+
+on:
+  workflow_dispatch:
+    inputs:
+      reps:
+        description: "Window scale (criterion default 10; 5 = the short grid)"
+        required: false
+        default: "5"
+      lanes:
+        description: "decode (default) | all"
+        required: false
+        default: "decode"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  grid:
+    name: grid (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+          - runner: macos-latest
+    concurrency:
+      group: bench-notes-${{ matrix.runner }}
+      cancel-in-progress: false
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The ffi-anchor bench links the vendored competitor legs; the
+          # optional path deps must exist on disk regardless.
+          submodules: recursive
+
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: benchnotes-${{ matrix.runner }}-cargo-${{ hashFiles('**/Cargo.toml') }}
+
+      # The text/fp shapes read two Silesia members (dickens, sao). Table
+      # pin = the tarball the corpora Makefile verified on 2026-11-30; if
+      # the origin is unreachable or the bytes drift, the job trims to the
+      # in-process `mixed` shape instead of failing.
+      - name: Stage audit corpora (dickens, sao)
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/7zippy-corpora/silesia
+          if curl -L --fail --retry 3 --retry-delay 5 --silent --show-error \
+              --output /tmp/7zippy-corpora/silesia.zip \
+              http://mattmahoney.net/dc/silesia.zip; then
+            if command -v sha256sum >/dev/null; then
+              actual=$(sha256sum /tmp/7zippy-corpora/silesia.zip | awk '{print $1}')
+            else
+              actual=$(shasum -a 256 /tmp/7zippy-corpora/silesia.zip | awk '{print $1}')
+            fi
+            if [ "$actual" = "7d1dd71bfecda66a0ca30d863ed031809f67ecf12717a60fe72c1cc39e28434e" ]; then
+              unzip -q -o /tmp/7zippy-corpora/silesia.zip 'dickens' 'sao' \
+                -d /tmp/7zippy-corpora/silesia
+            else
+              echo "silesia.zip bytes drift from the 2026-11-30 pin — trimming to the mixed shape" \
+                | tee -a "$GITHUB_STEP_SUMMARY"
+              echo "LAZIPPY_AUDIT_SHAPES=mixed" >> "$GITHUB_ENV"
+            fi
+          else
+            echo "silesia.zip unreachable — trimming to the mixed shape" \
+              | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "LAZIPPY_AUDIT_SHAPES=mixed" >> "$GITHUB_ENV"
+          fi
+
+      # The ffi-anchor build parses the p7zip objects with `nm -g
+      # --defined-only`; GNU nm (brew binutils) keeps that flag surface
+      # uniform across the two runner families.
+      - name: binutils on macOS
+        if: runner.os == 'macOS'
+        run: |
+          brew install binutils
+          echo "$(brew --prefix)/opt/binutils/bin" >> "$GITHUB_PATH"
+
+      - name: Run the short grid
+        env:
+          LAZIPPY_AUDIT_REPS: ${{ inputs.reps || 5 }}
+          LAZIPPY_AUDIT_CORPORA: /tmp/7zippy-corpora/silesia
+        run: |
+          lanes="${LANES:-decode}"
+          if [ "$lanes" = "all" ]; then filter=""; else filter="^decode/"; fi
+          # LAZIPPY_AUDIT_SHAPES is unset when the corpora staged cleanly;
+          # exporting it empty would ask benches/competitors.rs for the ""-shape
+          # and run zero rows.
+          cargo bench --bench competitors --features ffi-anchor -- "$filter"
+
+      - name: Print medians + margins
+        run: |
+          set -o pipefail
+          python3 - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import glob, json, os, subprocess, sys
+
+          SHAPES = {"mixed": 671072, "text": 2097152, "fp": 2097152}
+          arch = " ".join([os.uname().machine, os.uname().sysname])
+          try:
+              cpu = open("/proc/cpuinfo").read()
+              cpu = [l for l in cpu.splitlines() if l.startswith("model name")][0].split(":", 1)[1].strip()
+          except Exception:
+              cpu = "n/a"
+          print(f"\n### bench-notes grid — {arch}\n")
+          print(f"_cpu:_ {cpu}\n")
+          print("_Informational only — runner boxes are noisy shared hosts; treat every cell against a stated noise band (box-era norms ~5-10%; this table states margins explicitly). Verdict-class claims need >= 2 windows._\n")
+
+          grid = {}
+          for est in glob.glob("target/criterion/*/*/new/estimates.json") + glob.glob(
+              "target/criterion/*/*/*/new/estimates.json"
+          ):
+              grp, fn = est.split(os.sep)[-4:-2]
+              lane, _, shape = grp.partition("_")
+              if lane not in ("decode", "encode") or shape not in SHAPES:
+                  continue
+              med = json.load(open(est))["median"]["point_estimate"]  # ns/iter
+              grid.setdefault((lane, shape), {})[fn] = med
+
+          if not grid:
+              sys.exit("no criterion rows found under target/criterion")
+
+          for lane in ("decode", "encode"):
+              groups = [(s, g) for (l, s), g in grid.items() if l == lane]
+              if not groups:
+                  continue
+              print(f"\n#### {lane} rows (10-sample medians, MiB/s)\n")
+              print("| shape | engine | median MiB/s | ours_engine margin |")
+              print("|---|---|---:|---:|")
+              for shape, engines in sorted(groups):
+                  ours = engines.get("ours_native") or engines.get("ours_greedy")
+                  for fn, med in sorted(engines.items(), key=lambda kv: kv[1]):
+                      mibs = SHAPES[shape] / med * 953.67431640625  # bytes/ns -> MiB/s
+                      margin = ""
+                      if ours and fn not in ("ours_native", "ours_greedy"):
+                          pct = (med / ours - 1.0) * 100.0
+                          margin = f"{pct:+.1f}% vs ours"
+                      if fn.startswith("ours"):
+                          margin = "—"
+                      print(f"| {shape} | {fn} | {mibs:8.1f} | {margin} |")
+
+              # Counterexample lens: decode rows are the parity claim; a
+              # competitor ahead of ours by >= 20% on x86_64 is verdict-class
+              # even under runner noise.
+              if lane == "decode":
+                  for shape, engines in sorted(groups):
+                      ours = engines.get("ours_native")
+                      if not ours:
+                          continue
+                      best = min((m, f) for f, m in engines.items() if f != "ours_native")
+                      if best[0] < ours * 0.8:
+                          pct = (best[0] / ours - 1.0) * 100.0
+                          print(f"\n**COUNTEREXAMPLE-CLASS row:** {shape}: {best[1]} ahead of ours by {-pct:.1f}% "
+                                f"(runner days are noisy; re-run this job for a second window before filing).")
+          PY
+
+      - name: Upload criterion receipts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchnotes-${{ matrix.runner }}
+          path: |
+            target/criterion/**/estimates.json
+            target/criterion/**/samples.json

@@ -157,11 +157,57 @@ fn build_ffi_anchor() {
     }
 
     // ---- p7zip 16.02 ----
+    let is_macos = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos");
     let mut p7_objs = Vec::new();
     for name in ["LzmaEnc.c", "LzmaDec.c", "LzFind.c", "Alloc.c"] {
         println!("cargo:rerun-if-changed={p7_dir}/C/{name}");
         let obj = p7.join(name.replace(".c", ".o"));
-        p7_objs.push(leg(p7_dir, name, &obj, &["-D_7ZIP_ST"]));
+        if !is_macos {
+            p7_objs.push(leg(p7_dir, name, &obj, &["-D_7ZIP_ST"]));
+        } else {
+            // GNU objcopy rewrites Mach-O's `__compact_unwind` sections into
+            // shapes Apple ld rejects (link fails in all four objects), so
+            // on Darwin the lz16_ prefix rides the compile instead: build a
+            // provisional object for the symbol map, then re-compile with
+            // one `-D<sym>=lz16_<sym>` per externally-defined symbol.
+            let pre = p7.join(format!("{}.pre", name.replace(".c", ".o")));
+            leg(p7_dir, name, &pre, &["-D_7ZIP_ST"]);
+            let mut defines: Vec<String> = Vec::new();
+            let output = Command::new("nm")
+                .args(["-g", "--defined-only"])
+                .arg(&pre)
+                .output()
+                .expect("nm");
+            for line in String::from_utf8_lossy(&output.stdout).lines() {
+                let mut parts = line.split_whitespace();
+                let _addr = parts.next();
+                let _kind = parts.next();
+                match parts.next() {
+                    Some(n)
+                        if !n.is_empty()
+                            && !n.starts_with("lz16_")
+                            && !matches!(n, "__bss_start" | "_edata" | "_end") =>
+                    {
+                        // Darwin nms print Mach-O external symbols with the
+                        // C identifier's leading underscore attached
+                        // (`_LzmaDecode`); one underscore off recovers the
+                        // source-level name the -D define must spell.
+                        let sym = match n.strip_prefix('_') {
+                            Some(s) if !s.starts_with('_') => s,
+                            _ => n,
+                        };
+                        defines.push(format!("-D{sym}=lz16_{sym}"));
+                    }
+                    _ => {}
+                }
+            }
+            let define_refs: Vec<&str> = defines.iter().map(String::as_str).collect();
+            let mut extra: Vec<&str> = vec!["-D_7ZIP_ST"];
+            extra.extend(define_refs);
+            leg(p7_dir, name, &obj, &extra);
+            let _ = std::fs::remove_file(&pre);
+            p7_objs.push(obj);
+        }
     }
 
     // Prefix every externally-defined p7zip symbol with `lz16_` so the two
@@ -206,7 +252,15 @@ fn build_ffi_anchor() {
         );
         z726_objs.push(obj);
     }
-    prefix_externs("z726_", &z726_objs, &obj_dir);
+    // On macOS the lz16_ names already rode the p7zip compiles (above) and
+    // objcopy must not rewrite Mach-O objects (#31); the 26.06 / xz-5.8.5
+    // pin legs have no Darwin recipe in this study — their objcopy rename
+    // path is Linux/arm64 (CI does not enable the feature, so the default
+    // feature set is untouched on every platform).
+    if !is_macos {
+        prefix_externs("lz16_", &p7_objs, &obj_dir);
+        prefix_externs("z726_", &z726_objs, &obj_dir);
+    }
 
     // ---- the bridge ----
     let bridge_obj = obj_dir.join("bridge.o");
@@ -231,7 +285,17 @@ fn build_ffi_anchor() {
     }
     run(
         Command::new("gcc")
-            .args(["-O2", "-DNDEBUG", "-c", "scripts/ffi_anchor/audit_bridge.c"])
+            .args([
+                "-O2",
+                "-DNDEBUG",
+                "-c",
+                "scripts/ffi_anchor/audit_bridge.c",
+                // Newer compilers (gcc 14+, Apple clang) promote the bridge's
+                // legacy incompatible-pointer-type LzmaDecode calls to
+                // hard errors; the box's gcc 13 only warned. The audit
+                // family's rows have always run with the warning.
+                "-Wno-error=incompatible-pointer-types",
+            ])
             .arg("-Iexternal/7zip/C")
             .arg("-Iexternal/p7zip/C")
             .arg("-Iexternal/xz/src/liblzma/api")
