@@ -210,6 +210,19 @@ mixed +6.9% (B1) → −11.8% (B2); text +6.9% → +6.4%; fp +10.8% → +2.7% �
 direction not stable across windows, inside the audit's own declared
 wobble class (pre-fix arm receipts: +6–14%). Nothing verdict-class.**
 
+**B3 (corroboration window, the units-fixed standing job, run
+`48302195450`, same dispatch settings):** x86_64 — ours first vs every
+competitor except liblzma (its lead: mixed −13.8%, text −5.4%,
+fp −11.0% — the largest x86 GRID lead of the round, still under the ±20%
+bar; every other competitor's time-margin runs +21%…+197% vs ours). macos — ours first
+on all three shapes (7-Zip C leg −0.3%…−3.2% = tie-within-band; the rest
++24.8%…+236.8% vs ours). The x86 runner wobble deepened in this window
+(ours mixed 146.6 MiB/s = −32% of window B1 on the same tree), so the
+honest x86 GRID band spans the whole observed spread (±16% across
+B1↔B2, −43% worst across three same-tree runs); none of it pushes any
+row past the ±20% bar. Density notes: the standing job's tables now
+print correct MiB/s (units fix).
+
 ## 5. What the round actually tells the standing claim
 
 1. **x86_64: the bands HOLD — fresh, on the current tree, twice.** Decode
