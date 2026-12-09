@@ -1,0 +1,9 @@
+[enc-attr] xml	LEN_REFRESH_CALLS	7423	0.001/B
+[enc-attr] xml	LEN_ROW_CHANGED 	1149458	0.215/B
+[enc-attr] xml	LEN_ROW_UNCHANGED	260912	0.049/B
+[enc-attr] nci	LEN_REFRESH_CALLS	32328	0.001/B
+[enc-attr] nci	LEN_ROW_CHANGED 	5829249	0.174/B
+[enc-attr] nci	LEN_ROW_UNCHANGED	313071	0.009/B
+[enc-attr] dickens	LEN_REFRESH_CALLS	17048	0.002/B
+[enc-attr] dickens	LEN_ROW_CHANGED 	2228755	0.219/B
+[enc-attr] dickens	LEN_ROW_UNCHANGED	1010365	0.099/B
