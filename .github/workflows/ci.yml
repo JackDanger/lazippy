@@ -26,6 +26,10 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The audit's optional path deps (external/lzma-rs, external/lzma-rust2-26)
+          # must exist on disk for cargo resolution even with the feature off.
+          submodules: recursive
 
       - name: Install Rust (stable)
         uses: dtolnay/rust-toolchain@stable

@@ -11,6 +11,8 @@ pub mod decode;
 pub mod enc;
 pub mod encode;
 pub mod error;
+#[cfg(feature = "ffi-anchor")]
+pub mod ffi_anchor;
 pub mod range_coder;
 
 #[cfg(test)]

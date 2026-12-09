@@ -13,6 +13,13 @@ thiserror = "1"
 # Phase 1 wrapper backend: lzma-rust2 provides a full pure-Rust LZMA encoder + decoder.
 # Phase 2 will replace this with lazippy's own native range-coder implementation.
 lzma-rust2 = { version = "0.16", features = ["encoder"] }
+# Audit-only competitor (bench-only, behind the `ffi-anchor` feature): the
+# vendored lzma-rs. Never compiled under the default feature set, so the
+# production dependency set stays exactly thiserror + lzma-rust2.
+lzma-rs = { path = "external/lzma-rs", optional = true }
+# Audit-only competitor: the lzma-rust2 ecosystem class at its current
+# release (0.26.0), beside the crate's own 0.16.5 backend vintage.
+lzma-rust2-26 = { path = "external/lzma-rust2-26", package = "lzma-rust2", optional = true }
 
 # Cross-checked against the lzma-rust2 reference backend's shipped asm:
 # `decode_direct_bits` reads straight from the input slice with the read
@@ -35,6 +42,11 @@ single-bit-chain = []
 ring-window = []
 # Encode attribution counters for the encode census (zero cost when off).
 enc-attr = []
+# Audit-only: `benches/competitors.rs` builds the vendored competitor C legs
+# (7-Zip SDK 25.01 / xz 5.6.4 liblzma / p7zip 16.02, see external/) and
+# activates the lzma-rs path dev-dependency. Bench-only; the production path
+# stays pure Rust and the API surface is untouched.
+ffi-anchor = ["dep:lzma-rs", "dep:lzma-rust2-26"]
 
 [dev-dependencies]
 criterion = { version = "0.5", features = ["html_reports"] }
@@ -50,3 +62,8 @@ harness = false
 [[bench]]
 name = "encode_native"
 harness = false
+
+[[bench]]
+name = "competitors"
+harness = false
+required-features = ["ffi-anchor"]
