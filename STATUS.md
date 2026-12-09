@@ -17,9 +17,11 @@ per-branch literal state updates + overwrite-prev, end-marker loop exit,
 pointer cursor + block-copy tiers) ported into the raw `.lzma` decode
 path. The audit's decode verdict rows move from `WE-ARE-SLOWER` vs
 7-Zip 25.01's asm leg (+6–14% on all three shapes) to
-ours-under-or-tie inside the box wobble band: mixed 1.03–1.04×,
-text 1.01–1.04×, fp 0.975–1.107× across two windows; every other
-competitor row stays ours-under in both windows. Byte-identity green on
+ours-under-or-tie: fp flips to ours-under on the median-of-three-windows
+(0.975, geo-of-windows 1.015); mixed (1.036) and text (1.025) land inside
+the box wobble band on both sides, still above the goal band's 1.01 —
+the residual carries the sibling's NO-GO step-3 levers plus a
+quiet-box re-census. Every other competitor row stays ours-under. Byte-identity green on
 every decode row (`LAZIPPY_AUDIT_BYTES_ONLY` + all three feature states
 of `cargo test` at 80/0 + release 80/0), clippy `-D warnings` and fmt
 clean in all three feature states.
