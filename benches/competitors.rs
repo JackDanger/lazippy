@@ -9,14 +9,19 @@
 //! | ours_priced32 | lazippy native | `encode_lzma_raw_optimal(depth 32)` (the `-mx5`-class twin) |
 //! | ours_priced512 | lazippy native | `encode_lzma_raw_optimal(depth 512)` (the census pin) |
 //! | sevenzip_sdk_c25 | 7-Zip 25.01 C legs | `LzmaEncode`, level 5, caller's dict, 3/0/2 |
+//! | sevenzip_sdk_c26 | 7-Zip 26.06 C legs | `LzmaEncode`, level 5, caller's dict, 3/0/2 (pin-skew leg) |
 //! | p7zip_c1602 | p7zip 16.02 C legs | `LzmaEncode`, level 5, caller's dict, 3/0/2 |
 //! | liblzma_xz56 | xz 5.6.4 liblzma | `lzma_raw_encoder` LZMA1 preset 6, dict/props overridden |
+//! | liblzma_xz58 | xz 5.8.5 liblzma | `lzma_raw_encoder` LZMA1 preset 6, dict/props overridden (pin-skew leg) |
 //! | lzma_rs030 | lzma-rs 0.3.0 | its fixed encoder (no tunables this release) |
 //! | lzma_rust216 | lzma-rust2 0.16.5 | `LzmaOptions` preset 6 + matched dict |
 //!
 //! Decode direction: every competitor decodes the SAME lazippy-written
 //! `.lzma` (marker-less sized, props 93, dict 8 MiB); decode has no tuning
-//! knobs — the props travel in the stream's header.
+//! knobs — the props travel in the stream's header. The adversarial
+//! inventory leg `lzma_turbo012` (post-audit crates.io crate porting the
+//! 7-Zip decode loop) decodes the same streams through its own
+//! streaming `.lzma` reader.
 //!
 //! `LAZIPPY_AUDIT_BYTES_ONLY=1` skips criterion and prints, per shape and
 //! engine: one untimed encode (body size + FNV-1a digest + round-trip
@@ -92,13 +97,17 @@ fn shapes() -> Vec<(&'static str, Vec<u8>)> {
     }
 }
 
-const ENGINES: [&str; 9] = [
+const ENGINES: [&str; 13] = [
     "ours_greedy",
     "ours_priced32",
     "ours_priced512",
     "sevenzip_sdk_c25",
+    "sevenzip_sdk_c26",
+    "sevenzip_sdk_c25_fb64",
+    "sevenzip_sdk_c26_fb64",
     "p7zip_c1602",
     "liblzma_xz56",
+    "liblzma_xz58",
     "lzma_rs030",
     "lzma_rust216",
     "lzma_rust226",
@@ -121,8 +130,20 @@ fn encode_one(engine: &str, input: &[u8]) -> (Vec<u8>, Vec<u8>) {
         "sevenzip_sdk_c25" => {
             lazippy::ffi_anchor::sevenzip_encode(input, DICT).expect("7zip encode")
         }
+        "sevenzip_sdk_c25_fb64" => {
+            lazippy::ffi_anchor::sevenzip_encode_fb(input, DICT, 64).expect("7zip fb64 encode")
+        }
+        "sevenzip_sdk_c26" => {
+            lazippy::ffi_anchor::sevenzip26_encode(input, DICT).expect("7zip26 encode")
+        }
+        "sevenzip_sdk_c26_fb64" => {
+            lazippy::ffi_anchor::sevenzip26_encode_fb(input, DICT, 64).expect("7zip26 fb64 encode")
+        }
         "p7zip_c1602" => lazippy::ffi_anchor::p7zip_encode(input, DICT).expect("p7zip encode"),
         "liblzma_xz56" => lazippy::ffi_anchor::liblzma_encode(input, DICT).expect("liblzma encode"),
+        "liblzma_xz58" => {
+            lazippy::ffi_anchor::liblzma58_encode(input, DICT).expect("liblzma58 encode")
+        }
         "lzma_rs030" => {
             let mut out = Vec::new();
             lzma_rs::lzma_compress_with_options(
@@ -179,11 +200,55 @@ fn decode_one(engine: &str, stream: &[u8], props: &[u8], out_len: usize) -> Vec<
         "sevenzip_sdk_c25" => {
             lazippy::ffi_anchor::sevenzip_decode(stream, props, out_len).expect("7zip decode")
         }
+        "sevenzip_sdk_c26" => {
+            lazippy::ffi_anchor::sevenzip26_decode(stream, props, out_len).expect("7zip26 decode")
+        }
         "p7zip_c1602" => {
             lazippy::ffi_anchor::p7zip_decode(stream, props, out_len).expect("p7zip decode")
         }
         "liblzma_xz56" => {
             lazippy::ffi_anchor::liblzma_decode(stream, props, out_len).expect("liblzma decode")
+        }
+        "liblzma_xz58" => {
+            lazippy::ffi_anchor::liblzma58_decode(stream, props, out_len).expect("liblzma58 decode")
+        }
+        "lzma_turbo012" => {
+            // The .lzma-Alone header shape its streaming reader wants:
+            // the audit's 5-byte props + 8-byte LE unpacked size + body.
+            let mut full = Vec::with_capacity(13 + stream.len());
+            full.extend_from_slice(props);
+            full.extend_from_slice(&(out_len as u64).to_le_bytes());
+            full.extend_from_slice(stream);
+            let mut out: Vec<u8> = Vec::with_capacity(out_len);
+            lzma_turbo::LzmaReader::new(Cursor::new(&full))
+                .expect("lzma-turbo reader")
+                .read_to_end(&mut out)
+                .expect("lzma-turbo read");
+            out
+        }
+        "lzma_rust017" => {
+            // dyz1990's lzma-rust 0.1.7: raw-LZMA reader over the audit's
+            // props/size/body exactly like the lzma-rust2 rows.
+            let mut reader = lzma_rust::LZMAReader::new_with_props(
+                Cursor::new(stream),
+                out_len as u64,
+                props[0],
+                u32::from_le_bytes([props[1], props[2], props[3], props[4]]),
+                None,
+            )
+            .expect("lzma-rust reader");
+            let mut out = Vec::with_capacity(out_len);
+            reader.read_to_end(&mut out).expect("lzma-rust read");
+            out
+        }
+        "omnizip_lzma021" => {
+            // omnizip-lzma 0.21.118: the .lzma-Alone one-shot entry (its
+            // only wired decode surface), full 13-byte header + body.
+            let mut full = Vec::with_capacity(13 + stream.len());
+            full.extend_from_slice(props);
+            full.extend_from_slice(&(out_len as u64).to_le_bytes());
+            full.extend_from_slice(stream);
+            omnizip_lzma::lzma_alone_decompress(&full).expect("omnizip decode")
         }
         "lzma_rs030" => {
             let mut full = Vec::with_capacity(13 + stream.len());
@@ -233,15 +298,69 @@ fn audit_props5() -> Vec<u8> {
     v.to_vec()
 }
 
-const DECODE_ROWS: [&str; 7] = [
+const DECODE_ROWS: [&str; 12] = [
     "ours_native",
     "sevenzip_sdk_c25",
+    "sevenzip_sdk_c26",
     "p7zip_c1602",
     "liblzma_xz56",
+    "liblzma_xz58",
     "lzma_rs030",
     "lzma_rust216",
     "lzma_rust226",
+    "lzma_turbo012",
+    "lzma_rust017",
+    "omnizip_lzma021",
 ];
+
+/// Marker-less sized sources (the C SDKs' one-call shape) terminate on the
+/// exact size, so only the engines that do not require the end-of-stream
+/// marker can sit in a cross-source decode row — the standing
+/// liblzma-terminates-on-EOPM receipt. lzma-rust 0.1.7's reader carries
+/// the exactly-known `uncomp_size`, and lzma-turbo's/omnizip's `.lzma`
+/// headers carry the same size field, so both shapes are exact-sized for
+/// them; the canonical source (ours) carries the marker for the raw-API
+/// engines.
+const CROSS_DECODE_ROWS: [&str; 7] = [
+    "ours_native",
+    "sevenzip_sdk_c25",
+    "sevenzip_sdk_c26",
+    "p7zip_c1602",
+    "lzma_turbo012",
+    "lzma_rust017",
+    "omnizip_lzma021",
+];
+
+/// The comparison-validity decode leg (`LAZIPPY_AUDIT_DECODE_SOURCE`):
+/// `ours` (the canonical marker'd GRID source, default), or a competitor's
+/// own encoder (`sevenzip25` / `sevenzip26` / `p7zip`), so the flagged
+/// rows can also be timed over a stream we did not write.
+fn cross_decode_source(input: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    let kind = std::env::var("LAZIPPY_AUDIT_DECODE_SOURCE").unwrap_or_default();
+    match kind.as_str() {
+        "" | "ours" => {
+            let (_, stream) = lazippy::enc::encode_lzma_raw(input, 3, 0, 2, DICT, true)
+                .expect("ours decode-source stream");
+            (audit_props5(), stream)
+        }
+        "sevenzip25" => {
+            let (props, body) =
+                lazippy::ffi_anchor::sevenzip_encode(input, DICT).expect("7zip25 source");
+            (props, body)
+        }
+        "sevenzip26" => {
+            let (props, body) =
+                lazippy::ffi_anchor::sevenzip26_encode(input, DICT).expect("7zip26 source");
+            (props, body)
+        }
+        "p7zip" => {
+            let (props, body) =
+                lazippy::ffi_anchor::p7zip_encode(input, DICT).expect("p7zip source");
+            (props, body)
+        }
+        other => panic!("unknown LAZIPPY_AUDIT_DECODE_SOURCE {other}"),
+    }
+}
 
 // ---- the bytes receipt mode ---------------------------------------------
 
@@ -286,18 +405,26 @@ fn bench_grid(c: &mut Criterion) {
         bytes_mode();
         return;
     }
+    let cross_source = matches!(
+        std::env::var("LAZIPPY_AUDIT_DECODE_SOURCE")
+            .unwrap_or_default()
+            .as_str(),
+        "sevenzip25" | "sevenzip26" | "p7zip"
+    );
+    let decode_rows: &[&str] = if cross_source {
+        &CROSS_DECODE_ROWS
+    } else {
+        &DECODE_ROWS
+    };
     for (shape, input) in shapes() {
         let out_len = input.len();
-        let (source_byte, source_stream) =
-            lazippy::enc::encode_lzma_raw(&input, 3, 0, 2, DICT, true).expect("decode source");
-        debug_assert_eq!(source_byte, 93, "props byte stays 93 for lc3/lp0/pb2");
-        let source_props = audit_props5();
+        let (source_props, source_stream) = cross_decode_source(&input);
 
         let mut d = c.benchmark_group(format!("decode/{shape}"));
         d.throughput(Throughput::Bytes(out_len as u64));
         d.sample_size(10);
         d.measurement_time(Duration::from_secs(5));
-        for engine in DECODE_ROWS {
+        for &engine in decode_rows {
             let source = source_stream.clone();
             let props = source_props.clone();
             d.bench_function(engine, |b| {
@@ -306,20 +433,25 @@ fn bench_grid(c: &mut Criterion) {
         }
         d.finish();
 
-        let mut e = c.benchmark_group(format!("encode/{shape}"));
-        e.throughput(Throughput::Bytes(input.len() as u64));
-        e.sample_size(10);
-        e.measurement_time(Duration::from_secs(8));
-        for engine in ENGINES {
-            let input = input.clone();
-            e.bench_function(engine, |b| {
-                b.iter(|| {
-                    let (_, s) = encode_one(engine, &input);
-                    std::hint::black_box(s)
-                })
-            });
+        // Cross-source windows bench the decode leg only (the source is
+        // the other engine's own encode; the encode group reruns in the
+        // canonical windows).
+        if !cross_source {
+            let mut e = c.benchmark_group(format!("encode/{shape}"));
+            e.throughput(Throughput::Bytes(input.len() as u64));
+            e.sample_size(10);
+            e.measurement_time(Duration::from_secs(8));
+            for engine in ENGINES {
+                let input = input.clone();
+                e.bench_function(engine, |b| {
+                    b.iter(|| {
+                        let (_, s) = encode_one(engine, &input);
+                        std::hint::black_box(s)
+                    })
+                });
+            }
+            e.finish();
         }
-        e.finish();
     }
 }
 

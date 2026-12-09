@@ -16,3 +16,9 @@
 [submodule "external/lzma-rust2-26"]
 	path = external/lzma-rust2-26
 	url = https://github.com/hasenbanck/lzma-rust2.git
+[submodule "external/7zip-2606"]
+	path = external/7zip-2606
+	url = https://github.com/ip7z/7zip.git
+[submodule "external/xz-584"]
+	path = external/xz-584
+	url = https://github.com/tukaani-project/xz.git
