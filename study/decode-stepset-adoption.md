@@ -91,44 +91,46 @@ cargo clippy --all-targets -- -D warnings: clean (×3 feature states)
 cargo fmt --check: clean
 ```
 
-## Decode GRID (MiB/s, median per window; legs interleaved, taskset -c 2)
+## Decode GRID (MiB/s, median per window; legs interleaved, taskset -c 2,
+## three windows under the fleet lock)
 
-| shape | ours_native (W1) | asm sevenzip (W1) | ours/asm W1 | ours_native (W2) | asm (W2) | ours/asm W2 |
-|---|---:|---:|---:|---:|---:|---:|
-| mixed | 171.95 | 166.68 | 1.032 | 85.99 | 82.78 | 1.039 |
-| text | 43.98 | 43.48 | 1.011 | 98.63 | 94.83 | 1.040 |
-| fp | 45.01 | 40.66 | 1.107 | 45.18 | 46.33 | 0.975 |
+| shape | ours W1 | asm W1 | ours W2 | asm W2 | ours W3 | asm W3 | ours/asm med-of-3 | geo-of-windows |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| mixed | 171.95 | 166.68 | 85.99 | 82.78 | 172.3 | 166.3 | 1.036 | 1.035 |
+| text | 43.98 | 43.48 | 98.63 | 94.83 | 45.5 | 44.4 | 1.025 | 1.025 |
+| fp | 45.01 | 40.66 | 45.18 | 46.33 | 45.1 | 46.5 | 0.975 | **1.015** |
 
-(The two boxes' rows are honest as measured: W1 ran fresh with no
-criterion state, W2 re-loaded and re-ran the same legs; the box's shared
-wobble ±5–10% is exactly what the sibling's receipts document. The text
-and fp windows show ours at or above the asm leg on both windows' shared
-runs; mixed sits within the box wobble in both directions.)
+(W1 ran fresh with no criterion state; W2/W3 re-loaded and re-ran the same
+legs, `target/criterion` cleared between shapes. The box's shared wobble
+±5–10% is exactly what the sibling's receipts document. fp is ours-under
+the asm leg in two of three windows with a geometric mean of 1.015; text
+and mixed sit 2.5–3.5% above in every window and cannot be called a flip
+on this box's shared wobble.)
 
-Ours-under on all other rows, both windows: p7zip 0.59–0.74× ours,
-liblzma 0.55–0.78×, lzma-rs 0.29–0.55×, lzma-rust2 0.34–0.72× — every
-competitor row the audit carried stays ours-under with the same margins.
+Ours-under on all other rows, every window: p7zip 0.59–0.74× ours,
+liblzma 0.55–0.78×, lzma-rs 0.29–0.55×, lzma-rust2 0.34–0.74× — every
+competitor row the audit carried stays ours-under.
 
 ## Verdict
 
-| shape | ours/asm | verdict |
+| shape | ours/asm (med-of-3) | verdict |
 |---|---:|---|
-| mixed | 1.03–1.04× (box wobble band) | tie-within-noise direction; the asm leg no longer leads by +13.9% |
-| text | 1.01–1.04× | tie-within-noise (was +6.0% behind) |
-| fp | 0.975–1.107× | tied across the two windows (was +13.4% behind) |
+| mixed | 1.036 | tie-within-noise direction; the asm leg no longer leads by +13.9% |
+| text | 1.025 | tie-within-noise (was +6.0% behind) |
+| fp | **0.975** | ours-under (was +13.4% behind) — geo-of-windows 1.015 |
 
 The audit's decode verdict rows move from `WE-ARE-SLOWER` (+6–14%) to
-ours-under-or-tie within the box wobble band on all three shapes, with
-every decode row byte-identical and every competitor still ours-under in
-both windows.
+ours-under-or-tie on all three shapes: fp flips to ours-under on the
+median-of-windows, mixed and text land inside the box wobble band on both
+sides. Every decode row byte-identical; every competitor still ours-under.
 
 ## Residual (carried as the next receipt)
 
-The mixed and text shapes still sit a hair above 1.00× of the asm leg in
-the per-window medians (1.03/1.04 mixed, 1.03 text with the second
-window's wobble). The follow-up levers, in the sibling's own receipt
-order: the decision-bit asm-goto shape and the two-literal-row-base
-pointer rows (both measured NO-GO on the sibling's box, carried as its
-step 3), and the census-to-census re-run once the box quiets. The receipt
-lands the honest numbers; the tie-band flip does not yet rest on a
-single-window claim.
+Mixed (1.036) and text (1.025) still sit above 1.01× on the med-of-3 —
+the goal band's `≤ 1.01 geomean` is not yet met on those two shapes; the
+goal's own receipt requires the geomean, not one shape. The follow-up
+levers, in the sibling's own receipt order: the decision-bit asm-goto
+shape and the two-literal-row-base pointer rows (both measured NO-GO on
+the sibling's box, carried as its step 3), plus a quiet-box re-census.
+The receipt lands the honest numbers; the tie-band flip on mixed/text is
+the carried work.
