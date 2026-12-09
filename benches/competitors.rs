@@ -281,6 +281,19 @@ fn bytes_mode() {
 
 // ---- criterion ------------------------------------------------------------
 
+/// Scale factor for the criterion measurement windows: the audit's official
+/// receipt family runs 10-sample full windows; the runner-side short grids
+/// ask for 5 (`LAZIPPY_AUDIT_REPS=5`) — criterion floors `sample_size` at
+/// 10, so the knob shortens the measurement windows instead and the rows
+/// still carry the 10-sample medians.
+fn window_secs(base: u64) -> f64 {
+    let reps: f64 = std::env::var("LAZIPPY_AUDIT_REPS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(10.0);
+    base as f64 * (reps / 10.0).max(0.2)
+}
+
 fn bench_grid(c: &mut Criterion) {
     if std::env::var_os("LAZIPPY_AUDIT_BYTES_ONLY").is_some() {
         bytes_mode();
@@ -296,7 +309,7 @@ fn bench_grid(c: &mut Criterion) {
         let mut d = c.benchmark_group(format!("decode/{shape}"));
         d.throughput(Throughput::Bytes(out_len as u64));
         d.sample_size(10);
-        d.measurement_time(Duration::from_secs(5));
+        d.measurement_time(Duration::from_secs_f64(window_secs(5)));
         for engine in DECODE_ROWS {
             let source = source_stream.clone();
             let props = source_props.clone();
@@ -309,7 +322,7 @@ fn bench_grid(c: &mut Criterion) {
         let mut e = c.benchmark_group(format!("encode/{shape}"));
         e.throughput(Throughput::Bytes(input.len() as u64));
         e.sample_size(10);
-        e.measurement_time(Duration::from_secs(8));
+        e.measurement_time(Duration::from_secs_f64(window_secs(8)));
         for engine in ENGINES {
             let input = input.clone();
             e.bench_function(engine, |b| {
