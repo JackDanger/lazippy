@@ -24,6 +24,19 @@ every decode row (`LAZIPPY_AUDIT_BYTES_ONLY` + all three feature states
 of `cargo test` at 80/0 + release 80/0), clippy `-D warnings` and fmt
 clean in all three feature states.
 
+**Adversarial cross-arch round (2026-12-09):**
+`study/adversarial-arch.md` — the family bands re-read on the GitHub
+runners per-architecture (two census windows on x86_64 + M1, commit
+`893beef` + the standing sibling pins): no x86_64 counterexample found
+(all 12 decode lanes at-or-under oracle parity, worst member row +6.7%,
+per-lane runner-noise-band median 1.1%); macos M1 datapoints carry
+19–28% window-to-window bands and its window-1 `engine.wasm` 2.0–2.2×
+rows do not repeat (informational, escalated). The v8-era x86 decode
+rows (1.15–1.21×) are era-stale — the post-v28 rails flipped them
+ours-under. Ships `.github/workflows/bench-notes.yml`
+(dispatch-only, informational) + the `LAZIPPY_AUDIT_REPS` bench knob
+so the runner GRID can be re-run at refs 5 in one click.
+
 **Current focus:** native encode is the production path (`src/encode` routes to
 `src/enc`; the lzma-rust2 wrapper remains only as a fallback for regimes the
 native v1 explicitly rejects), 7zz-gated via `src/tests/oracle.rs`. Decode bench:
