@@ -138,7 +138,15 @@ fn build_ffi_anchor() {
                             && !n.starts_with("lz16_")
                             && !matches!(n, "__bss_start" | "_edata" | "_end") =>
                     {
-                        defines.push(format!("-D{n}=lz16_{n}"));
+                        // Darwin nms print Mach-O external symbols with the
+                        // C identifier's leading underscore attached
+                        // (`_LzmaDecode`); one underscore off recovers the
+                        // source-level name the -D define must spell.
+                        let sym = match n.strip_prefix('_') {
+                            Some(s) if !s.starts_with('_') => s,
+                            _ => n,
+                        };
+                        defines.push(format!("-D{sym}=lz16_{sym}"));
                     }
                     _ => {}
                 }
