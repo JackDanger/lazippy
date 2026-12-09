@@ -155,7 +155,7 @@ jobs:
               for shape, engines in sorted(groups):
                   ours = engines.get("ours_native") or engines.get("ours_greedy")
                   for fn, med in sorted(engines.items(), key=lambda kv: kv[1]):
-                      mibs = SHAPES[shape] / med / 1048.576
+                      mibs = SHAPES[shape] / med * 953.67431640625  # bytes/ns -> MiB/s
                       margin = ""
                       if ours and fn not in ("ours_native", "ours_greedy"):
                           pct = (med / ours - 1.0) * 100.0

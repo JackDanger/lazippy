@@ -48,7 +48,7 @@ measured with the current tree.
 | # | instrument | harness | command |
 |---|---|---|---|
 | A | per-lane ours-vs-7zz census, CLI level, both runner arches, two windows | 7zippy `census.yml` (12 codec lanes + chain fan-out cell, small-member sweep: `CENSUS_THREADS=2 CENSUS_MAX_MB=3 CENSUS_CHAIN_MULTI=1`) | `gh workflow run census.yml --repo JackDanger/7zippy --ref main` — window 1 run `48290134898`, window 2 run `48291932210` |
-| B | lazippy runner GRID — decode rows, 5-rep windows, the 3 audit shapes | this PR's `.github/workflows/bench-notes.yml` (dispatch-only, informational) | `gh workflow run bench-notes.yml --repo JackDanger/lazippy --ref <branch>` |
+| B | lazippy runner GRID — decode rows, 5-rep windows, the 3 audit shapes, two windows | the informational `.github/workflows/bench-notes.yml` (merged via #27; platform fixes #28/#29/#30/#31) | `gh workflow run bench-notes.yml --repo JackDanger/lazippy --ref main` (window B1 run `48299551005`, window B2 run `48300631557`) |
 | C | aarch64 box anchor of the same GRID | frozen box | `LAZIPPY_AUDIT_REPS=5 LAZIPPY_AUDIT_CORPORA=/tmp/7zippy-corpora/silesia cargo bench --bench competitors --features ffi-anchor -- '^decode/'` — see §6: the window ran under a co-tenant load spike and is void; not taken as a receipt |
 
 Artifact download (the broker proxies the API; plain `gh run download`
@@ -182,6 +182,34 @@ pin+retry quorum inside one run) before any M1 row is verdict-class.**
 The named follow-up below adds a quorum option to the informational job
 instead of trusting a single dispatch.
 
+## 4c. Instrument B receipts — the lazippy GRID on the two runners (windows B1+B2)
+
+The informational grid's first two real windows after the platform fixes
+(§7's round list). Decode rows, 10-sample medians at 5-rep windows, three
+audit shapes; margins = (competitor − ours)/ours on the median.
+
+**x86_64 (EPYC 9V45, ubuntu-latest) — runner-noise-band [B ±15–16%]
+(ours' window-to-window median deltas: mixed 255.6→215.9, text
+142.2→119.3, fp 63.6→54.3 MiB/s):**
+
+| shape | ours median MiB/s | best competitor | competitor-vs-ours margin (B1 → B2) |
+|---|---:|---|---|
+| mixed | 255.6 → 215.9 | liblzma_xz56 | −0.9% → −1.0% (ours first, both windows) |
+| text | 142.2 → 119.3 | liblzma_xz56 | −2.5% → +1.9% (sign flips inside the band) |
+| fp | 63.6 → 54.3 | liblzma_xz56 | +1.5% → +5.6% (tie-within-band) |
+
+Every C and Rust competitor sits −25%…−71% under ours in both windows;
+no row reaches the ±20% bar in either direction. **x86_64 counterexample
+hunt: empty (twice).**
+
+**macos M1 (Virtual, macos-latest) — runner-noise-band [B ±31%]:
+same-tree ours' medians 116.6→152.6 / 72.6→83.8 / 36.5→40.7 MiB/s
+(±30.9/15.4/11.5% window-to-window). 7-Zip 25.01's C leg (its aarch64
+decode-asm leg assembles on Darwin arm too) wobbles around parity:
+mixed +6.9% (B1) → −11.8% (B2); text +6.9% → +6.4%; fp +10.8% → +2.7% —
+direction not stable across windows, inside the audit's own declared
+wobble class (pre-fix arm receipts: +6–14%). Nothing verdict-class.**
+
 ## 5. What the round actually tells the standing claim
 
 1. **x86_64: the bands HOLD — fresh, on the current tree, twice.** Decode
@@ -201,14 +229,20 @@ instead of trusting a single dispatch.
    Receipt hygiene: the standing rule's own statement
    ("x86_64 receipts v5–v8 era") was honest — and now reads as truly
    stale, not just old.
-3. **macos M1 is measurably unusable for verdict-class claims in this
-   harness:** 19–28% per-lane window-to-window bands (median 19%) on
-   identical commits. Nothing on that runner stated a claim on the
-   standing rule — and pre-v28 M1 rows (v9-era 1.25 gm) probably
-   inherited the same class of noise. If the family wants a real M1
-   receipt, the informational harness in this PR is the tool (quorum or
-   self-hosted host).
-4. **Nothing per this round contradicts the standing rule's own
+3. **The codec-level GRID agrees with the census (§4c):** on x86_64 ours
+   leads or ties every audited competitor in both GRID windows (best
+   competitor: liblzma, within −1.0%…+5.6%); on M1 the 7-Zip C leg
+   wobbles around parity within its declared band, direction-unstable.
+   Two instruments (CLI census + GRID), two windows each, same tree —
+   the x86_64 no-find is now four-way corroborated.
+4. **macos M1 is measurably unusable for verdict-class claims in this
+   harness:** 19–28% per-lane window-to-window bands in the census and
+   ±31% in the GRID on identical commits. Nothing on that runner states
+   a claim on the standing rule — and pre-v28 M1 rows (v9-era
+   1.25 gm) probably inherited the same class of noise. If the family
+   wants a real M1 receipt, the informational harness in this PR is the
+   tool (quorum or self-hosted host).
+5. **Nothing per this round contradicts the standing rule's own
    exception set** (the aes/chain-delta ties at 1.02–1.04 gm exactly
    tile the v28 receipt's box-side 1.046/1.043 rows; x86_64 noise band
    1.1–11% keeps them inside the wobble envelope they were receipted
@@ -269,7 +303,16 @@ LAZIPPY_AUDIT_REPS=5 LAZIPPY_AUDIT_CORPORA=/tmp/7zippy-corpora/silesia \
   `runner-noise-band` labels (the per-lane w1↔w2 delta), not generic
   wobble.
 - Every census row: zero FAIL, byte-exact cross-reads both engines
-  (receipt.md per artifact, sizes and digests in JSONL).
+  (receipt.md per artifact, sizes and digests in JSONL). GRID rows: the
+  criterion `estimates.json` medians from the job artifacts, margins
+  recomputed against ours in this file (the job summary's first two
+  windows printed a skewed MiB/s constant — margins correct, units fixed
+  in #32 so the standing job prints correct densities).
+- The platform fixes #28/#29/#30/#31 the informational grid inherited
+  (compiler-promoted pointer warnings, the workflow's empty-shapes env,
+  the summary script's glob/pipefail, Mach-O objcopy + extern
+  underscores): bench-build only; the Linux rename path keeps the
+  byte-identical objcopy map, and the box receipts replay unchanged.
 - No production-path change landed anywhere for this round: the umbrella
   commit is `893beef` (read-only receipts), the harness change in this
   repo is `benches/competitors.rs`' env knob (bench-only), the
