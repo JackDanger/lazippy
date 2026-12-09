@@ -11,6 +11,8 @@
 //! before the first real byte as zeros, matching the reference decoder's
 //! tolerance.
 
+use core::slice;
+
 use crate::decode::attr;
 use crate::error::{LazippyError, LazippyResult};
 
@@ -225,6 +227,12 @@ pub(crate) trait Window {
     /// Append a `len`-byte match from `dist` back; errors exactly when
     /// [`Dict::repeat`] does (`dist >= min(bytes since reset, size)`).
     fn repeat(&mut self, dist: usize, len: usize) -> LazippyResult<()>;
+    /// A short rep: one byte from `dist` back, with [`Self::repeat`]'s
+    /// validation and errors.
+    #[inline(always)]
+    fn short_rep(&mut self, dist: usize) -> LazippyResult<()> {
+        self.repeat(dist, 1)
+    }
     /// Bytes of output produced so far.
     fn out_len(&self) -> usize;
     /// The output produced so far (instrument hooks only).
@@ -234,6 +242,53 @@ pub(crate) trait Window {
     /// capacity here so the writes themselves never check capacity.
     #[inline(always)]
     fn ensure_room(&mut self) {}
+    /// The view one decode pass runs through. For the output-backed
+    /// window it is [`FlatCursor`]: pointer, length and capacity in
+    /// locals (so they live in registers; through `&mut Vec` every byte
+    /// store forces them back to memory), written back when the cursor
+    /// drops.
+    type Cur<'b>: Window
+    where
+        Self: 'b;
+    /// Open the view for a decode pass that ends at output length `target`.
+    fn cursor(&mut self, target: usize) -> Self::Cur<'_>;
+}
+
+impl<T: Window> Window for &mut T {
+    #[inline(always)]
+    fn get_byte(&self, dist: usize) -> u8 {
+        (**self).get_byte(dist)
+    }
+    #[inline(always)]
+    fn push_literal(&mut self, byte: u8) {
+        (**self).push_literal(byte)
+    }
+    #[inline(always)]
+    fn repeat(&mut self, dist: usize, len: usize) -> LazippyResult<()> {
+        (**self).repeat(dist, len)
+    }
+    #[inline(always)]
+    fn short_rep(&mut self, dist: usize) -> LazippyResult<()> {
+        (**self).short_rep(dist)
+    }
+    #[inline(always)]
+    fn out_len(&self) -> usize {
+        (**self).out_len()
+    }
+    fn output(&self) -> &[u8] {
+        (**self).output()
+    }
+    #[inline(always)]
+    fn ensure_room(&mut self) {
+        (**self).ensure_room()
+    }
+    type Cur<'b>
+        = &'b mut T
+    where
+        Self: 'b;
+    fn cursor(&mut self, _target: usize) -> Self::Cur<'_> {
+        &mut **self
+    }
 }
 
 /// Spare output capacity the output-backed window keeps at every symbol
@@ -267,6 +322,13 @@ impl Window for RingWindow<'_> {
     }
     fn output(&self) -> &[u8] {
         self.out
+    }
+    type Cur<'b>
+        = &'b mut Self
+    where
+        Self: 'b;
+    fn cursor(&mut self, _target: usize) -> Self::Cur<'_> {
+        self
     }
 }
 
@@ -412,6 +474,184 @@ impl Window for FlatWindow<'_> {
 
     fn output(&self) -> &[u8] {
         self.out
+    }
+
+    type Cur<'b>
+        = FlatCursor<'b>
+    where
+        Self: 'b;
+    fn cursor(&mut self, target: usize) -> FlatCursor<'_> {
+        // Reserve the whole pass plus one symbol's room up front, so the
+        // cursor never checks capacity: the walk only starts a symbol
+        // while `len < target`, and one symbol writes at most
+        // `SYMBOL_ROOM`.
+        let need = target.saturating_sub(self.out.len()) + SYMBOL_ROOM;
+        self.out.reserve(need);
+        let ptr = self.out.as_mut_ptr();
+        // Safety: `len` and `base <= len` are within the allocation.
+        let (dst, start) = unsafe { (ptr.add(self.out.len()), ptr.add(self.base)) };
+        FlatCursor {
+            #[cfg(debug_assertions)]
+            cap_end: ptr.wrapping_add(self.out.capacity()),
+            ptr,
+            dst,
+            start,
+            size: self.size,
+            out: self.out,
+        }
+    }
+}
+
+/// [`FlatWindow`] opened for one decode pass, as pointers: `dst` is the
+/// write position, `start` the window's first byte (the last dictionary
+/// reset), so the hot loop carries three values (`dst`, `start`, `size`)
+/// instead of a `&mut Vec` it must re-read after every byte store. The
+/// vector's length is stale while the cursor lives and is written back
+/// when it drops. Same semantics as [`FlatWindow`], byte for byte and
+/// error for error.
+#[cfg_attr(feature = "ring-window", allow(dead_code))]
+pub(crate) struct FlatCursor<'b> {
+    out: &'b mut Vec<u8>,
+    ptr: *mut u8,
+    dst: *mut u8,
+    start: *const u8,
+    size: usize,
+    #[cfg(debug_assertions)]
+    cap_end: *const u8,
+}
+
+#[cfg_attr(feature = "ring-window", allow(dead_code))]
+impl Drop for FlatCursor<'_> {
+    fn drop(&mut self) {
+        // Safety: `dst` lies within the reservation and every byte below it
+        // was written (literals, matches, or bytes already in the vector).
+        unsafe { self.out.set_len(self.dst as usize - self.ptr as usize) }
+    }
+}
+
+#[cfg_attr(feature = "ring-window", allow(dead_code))]
+impl FlatCursor<'_> {
+    /// Bytes since the last dictionary reset.
+    #[inline(always)]
+    fn filled(&self) -> usize {
+        self.dst as usize - self.start as usize
+    }
+}
+
+#[cfg_attr(feature = "ring-window", allow(dead_code))]
+impl Window for FlatCursor<'_> {
+    type Cur<'b>
+        = &'b mut Self
+    where
+        Self: 'b;
+    fn cursor(&mut self, _target: usize) -> Self::Cur<'_> {
+        self
+    }
+
+    #[inline(always)]
+    fn get_byte(&self, dist: usize) -> u8 {
+        attr::bump(attr::SLOT_DICT_GET_BYTE, 1);
+        if dist < self.filled() {
+            // Safety: `dst - 1 - dist` is in `[start, dst)`, initialized.
+            unsafe { *self.dst.sub(1 + dist) }
+        } else {
+            0
+        }
+    }
+
+    #[inline(always)]
+    fn push_literal(&mut self, byte: u8) {
+        attr::bump(attr::SLOT_DICT_LIT_WRITE, 1);
+        #[cfg(debug_assertions)]
+        debug_assert!((self.dst as *const u8) < self.cap_end);
+        // Safety: `cursor` reserved the pass plus one symbol's room.
+        unsafe {
+            *self.dst = byte;
+            self.dst = self.dst.add(1);
+        }
+    }
+
+    #[inline(always)]
+    fn repeat(&mut self, dist: usize, len: usize) -> LazippyResult<()> {
+        let full = self.filled().min(self.size);
+        if dist >= full {
+            return Err(Dict::distance_error(dist, full));
+        }
+        // Counter parity with the ring: its overlapping (`dist < len`)
+        // copy reads byte-wise through `get_byte`.
+        if dist < len {
+            attr::bump(attr::SLOT_DICT_GET_BYTE, len as u64);
+        }
+        #[cfg(debug_assertions)]
+        debug_assert!(self.cap_end as usize - self.dst as usize >= SYMBOL_ROOM && len <= 273);
+        // Safety: as `FlatWindow::repeat` (the same copy over the same
+        // buffer; `cursor` reserved `SYMBOL_ROOM` past any symbol start).
+        unsafe {
+            let dst = self.dst;
+            let src = dst.sub(dist + 1);
+            if dist >= 15 {
+                // 16-byte blocks: block `i` reads `[src + i, src + i + 16)`,
+                // which ends at `dst + i + 15 - dist <= dst + i`, so the
+                // blocks are exact LZ77 semantics even when the match
+                // overlaps itself (`len > dist + 1`).
+                let mut i = 0;
+                loop {
+                    core::ptr::copy_nonoverlapping(src.add(i), dst.add(i), 16);
+                    i += 16;
+                    if i >= len {
+                        break;
+                    }
+                }
+            } else if dist >= 7 {
+                // 8-byte blocks, exact for the same reason (each block's
+                // source ends at `dst + i + 7 - dist <= dst + i`).
+                let mut i = 0;
+                loop {
+                    core::ptr::copy_nonoverlapping(src.add(i), dst.add(i), 8);
+                    i += 8;
+                    if i >= len {
+                        break;
+                    }
+                }
+            } else {
+                // Short distance: the source is produced by the copy
+                // itself (RLE-style); forward byte by byte.
+                for i in 0..len {
+                    *dst.add(i) = *src.add(i);
+                }
+            }
+            self.dst = dst.add(len);
+        }
+        Ok(())
+    }
+
+    #[inline(always)]
+    fn short_rep(&mut self, dist: usize) -> LazippyResult<()> {
+        let full = self.filled().min(self.size);
+        if dist >= full {
+            return Err(Dict::distance_error(dist, full));
+        }
+        if dist < 1 {
+            attr::bump(attr::SLOT_DICT_GET_BYTE, 1);
+        }
+        // Safety: `dst - 1 - dist` is in `[start, dst)` (`dist < full`); the
+        // write lands in the reserved room.
+        unsafe {
+            *self.dst = *self.dst.sub(dist + 1);
+            self.dst = self.dst.add(1);
+        }
+        Ok(())
+    }
+
+    #[inline(always)]
+    fn out_len(&self) -> usize {
+        self.dst as usize - self.ptr as usize
+    }
+
+    fn output(&self) -> &[u8] {
+        // Safety: `ptr..dst` is the written region (every byte below `dst`
+        // was written by literals, matches, or was already in the vector).
+        unsafe { slice::from_raw_parts(self.ptr, self.dst as usize - self.ptr as usize) }
     }
 }
 

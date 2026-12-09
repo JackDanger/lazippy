@@ -129,18 +129,6 @@ impl<'a> RangeDecoder<'a> {
         })
     }
 
-    /// A field-for-field copy of the coder (crate-internal: the engine
-    /// walks a frame-local copy so the coder state stays in registers, then
-    /// writes it back).
-    pub(crate) fn local_copy(&self) -> Self {
-        Self {
-            bytes: self.bytes,
-            pos: self.pos,
-            range: self.range,
-            code: self.code,
-        }
-    }
-
     /// Number of compressed bytes consumed so far (including the 5-byte
     /// header consumed by `new`).
     pub fn consumed(&self) -> usize {
@@ -157,6 +145,26 @@ impl<'a> RangeDecoder<'a> {
     /// Exact coder range at a walk boundary; see [`Self::code`].
     pub fn range(&self) -> u32 {
         self.range
+    }
+
+    /// A field-for-field snapshot of the coder state so the engine's own
+    /// walking core runs on a frame-local copy; [`Self::rebuild`] writes it
+    /// back (crate-internal: the walkers are constructed per call).
+    pub(crate) fn parts(&self) -> (&'a [u8], usize, u32, u32) {
+        (self.bytes, self.pos, self.range, self.code)
+    }
+
+    /// Rebuild a coder from a [`Self::parts`] snapshot; the caller's own
+    /// slice is in bounds and zero-led (the engine walks it from wherever
+    /// its reads stopped).
+    pub(crate) fn rebuild(bytes: &'a [u8], pos: usize, range: u32, code: u32) -> Self {
+        debug_assert!(pos <= bytes.len());
+        Self {
+            bytes,
+            pos,
+            range,
+            code,
+        }
     }
 
     /// Pull the next byte into `code`; past-the-end reads serve zeros, which
