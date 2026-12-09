@@ -170,7 +170,17 @@ fn build_ffi_anchor() {
     }
     run(
         Command::new("gcc")
-            .args(["-O2", "-DNDEBUG", "-c", "scripts/ffi_anchor/audit_bridge.c"])
+            .args([
+                "-O2",
+                "-DNDEBUG",
+                "-c",
+                "scripts/ffi_anchor/audit_bridge.c",
+                // Newer compilers (gcc 14+, Apple clang) promote the bridge's
+                // legacy incompatible-pointer-type LzmaDecode calls to
+                // hard errors; the box's gcc 13 only warned. The audit
+                // family's rows have always run with the warning.
+                "-Wno-error=incompatible-pointer-types",
+            ])
             .arg("-Iexternal/7zip/C")
             .arg("-Iexternal/p7zip/C")
             .arg("-Iexternal/xz/src/liblzma/api")
