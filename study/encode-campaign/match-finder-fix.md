@@ -45,3 +45,31 @@ plus the census byte rows and the layer rows — zero diff required)
 
 ## S4 — the AFTER rows (post-fix: the same three-member protocol, gated)
 
+
+## S2.5 — the H1/H2 probe rows (measured 2026-12-16)
+
+The twin's visitor counter: a /tmp-patched copy of `external/7zip-2606/C/LzFind.c`
+(`zbt_visits` at `GetMatchesSpec1`'s do-loop head; `zbt_cmps` per visited
+candidate's compare stride), built with the matched budget (**fb 96,
+depth 512, dict 8 MiB** — ours' own settings; the C's `numFastBytes`
+defaults to 32 at level 5 and had to be aligned first). None of the
+patched copies are vendored.
+
+| member (671072 B / 2097152 B) | ours FM_STEPS/B | C visits/B | ours COMPARE_BYTES/B | C cmp/B |
+|---|---:|---:|---:|---:|
+| mixed | 0.879 | 0.025 | 77.56 | 0.026 |
+| text | 8.302 | 8.188 | 23.28 | 29.33 |
+| fp | 3.229 | 3.491 | 6.92 | 10.42 |
+| repeat100k (45-byte period) | 1.088 | 0.001 | 96.31 | 0.003 |
+
+- ours' steps are DEPTH-INDEPENDENT at this pin (d32 == d512 exactly:
+  the budget cap never binds — the walk stops on its own conditions).
+- **text/fp: the step and compare-byte counts sit at or below the C
+  leg's** — the walk's work volume is not the story here.
+- **mixed/repeat: ours' per-byte compare stride is 77.6 / 96.3 vs the
+  C's 0.026 / 0.003** — ours' walker walks fully into a long match's
+  compare per candidate where the C stops near-instantly (its
+  per-visit compare = ~1 byte). The C's do-loop on these members ends
+  on its first splice; the candidate-visit semantics per position need
+  a same-shape call-site counter (`zbt_calls` at
+  `Bt4_MatchFinder_GetMatches`) before the mixed rows are read further.
