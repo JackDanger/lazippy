@@ -127,3 +127,25 @@ Rows to trust and rows to re-probe:
   per-visit rows cannot be reproduced from a pure (0,0)-root walk on
   this data, so a pointer to its single-visit splice semantics sits at
   the top of the probe queue for the candidate's design.
+
+## S2.8 — the skip-visits placement fixed; the counts line up (measured 2026-12-11)
+
+The `zskip_visits` counter now sits inside `SkipMatchesSpec`'s do-loop:
+
+| member | ours insert hops/B | ours insert cmp/B | C skip hops/B | C skip cmp/B |
+|---|---:|---:|---:|---:|
+| repeat100k | 1.088 | 96.31 | **1.087** | 0.486 |
+| mixed | 0.876 | 77.56 | **0.875** | 0.398 |
+| text | (fused 8.30) | 23.28 | 0.123 | 0.494 |
+| fp | (fused) | 6.92 | 0.0 | 0.0 |
+
+The happy finding: **ours' hop counts are byte-identical to the C's on
+the repeat/mixed shapes** (1.088 vs 1.087; 0.876 vs 0.875) — the tree-walk
+hop volume is not the fix table's variance. The measured divergence is
+the **per-hop compare stride: ours ~88-96 bytes vs the C's ~0.45** —
+the C's `SkipMatchesSpec` walks the same nodes with a near-zero compare
+per hop on the shapes where ours re-compares the whole shared string.
+The C's own (0,0)-root carry cannot produce a 0.45-byte/hop row on this
+data by its compare code alone, so the probe queue's next item is the
+C's stop semantics in its compare's own flow — and ours' own fix
+candidate rides its OWN rows: carried-prefix compare in the insert walk.
