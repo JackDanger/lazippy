@@ -73,3 +73,26 @@ patched copies are vendored.
   on its first splice; the candidate-visit semantics per position need
   a same-shape call-site counter (`zbt_calls` at
   `Bt4_MatchFinder_GetMatches`) before the mixed rows are read further.
+
+## S2.6 — the call-rate rows and the walk-kind split (measured 2026-12-11)
+
+Same probe set with `zbt_calls++` at the twin's `Bt4_MatchFinder_GetMatches`
+and ours' FM_STEPS split into `FIND_STEPS` (the search walk) vs
+`INSERT_STEPS` (the plain insert walk inside `insert_up_to`):
+
+| member | ours find/B | ours insert/B | ours total/B | ours cmp/B | C calls/B | C visits/B | C cmp/B |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| repeat100k | 0.0004 | 1.088 | 1.088 | 96.31 | 0.005 | 0.001 | 0.003 |
+| mixed | 0.003 | 0.876 | 0.879 | 77.56 | 0.198 | 0.025 | 0.026 |
+| text | (fused) | — | 8.302 | 23.28 | 0.980 | 8.188 | 29.33 |
+| fp | (fused) | — | 3.229 | 6.92 | 1.000 | 3.491 | 10.42 |
+
+Rows to carry into the fix:
+1. **text/fp: ours' walk volume is at or below the C's** (per-visit cmp
+   ours 2.8 bytes vs the C's 3.5 on text). H1 is dead for these shapes.
+2. **mixed/repeat: ours' cost is the INSERT walk's** (0.88-1.09 steps/B
+   at ~88-96 compare bytes per visited candidate), the C's fused walk
+   runs the whole member in 0.2-1.4% of positions and bails on its
+   first splice (~1.1 compare bytes per hop on the same data).
+3. Our search walk's cost is negligible on these shapes (0.0004-B0.003
+   steps/B — the window's own early-exit guards work).
