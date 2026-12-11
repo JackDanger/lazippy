@@ -360,6 +360,8 @@ impl MatchFinder {
     /// immutably.
     pub(crate) fn find_matches(&mut self, pos: usize, depth: usize, out: &mut CoderMatches) {
         #[cfg(feature = "enc-attr")]
+        let _walk_guard = crate::enc::attr::PhaseGuard::start(&crate::enc::attr::P1_WALK_NS);
+        #[cfg(feature = "enc-attr")]
         crate::enc::attr::bump(&crate::enc::attr::FM_CALLS, 1);
         if self.tree_mode() {
             self.tree_find_matches(pos, depth, out);

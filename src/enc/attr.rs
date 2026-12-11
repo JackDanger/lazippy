@@ -46,9 +46,73 @@ counters!(
     RC_BITS,
     RC_DIRECT_BITS,
     SHIFT_LOW,
+    // Per-phase wall accumulators (the campaign's P1–P5 segments; ns by
+    // CLOCK_MONOTONIC). P2 carries its two children the folklore row needs:
+    // P2A = the price-table maintenance leaves, P2B = the priced parse's own
+    // optimum-walk remainder (its total minus the explicit P1/P2A children
+    // it wraps). P2B_CALLS sizes the mean per-event window of that
+    // remainder.
+    P1_WALK_NS,
+    P2A_MAINT_NS,
+    P2B_OPT_NS,
+    P2B_CALLS,
+    P3_EMIT_NS,
+    P4_COPY_NS,
+    P5_INIT_NS,
 );
 
 #[inline(always)]
 pub(crate) fn bump(c: &AtomicU64, by: u64) {
     c.fetch_add(by, Relaxed);
+}
+
+/// Accumulate one phase's wall ns while alive (CLOCK_MONOTONIC, as the C
+/// SDK side's harness uses): start in scope, drop adds the elapsed.
+pub(crate) struct PhaseGuard {
+    t0: std::time::Instant,
+    phase: &'static AtomicU64,
+}
+
+impl PhaseGuard {
+    pub(crate) fn start(phase: &'static AtomicU64) -> Self {
+        Self {
+            t0: std::time::Instant::now(),
+            phase,
+        }
+    }
+}
+
+impl Drop for PhaseGuard {
+    fn drop(&mut self) {
+        bump(self.phase, self.t0.elapsed().as_nanos() as u64);
+    }
+}
+
+/// The priced window's guard: its own elapsed minus the explicit P1/P2A
+/// children measured inside it lands in P2B_OPT_NS (the per-event
+/// remainder the folklore row asks about), per window.
+pub(crate) struct OptGuard {
+    t0: std::time::Instant,
+    p1: u64,
+    p2a: u64,
+}
+
+impl OptGuard {
+    pub(crate) fn start() -> Self {
+        Self {
+            t0: std::time::Instant::now(),
+            p1: P1_WALK_NS.load(Relaxed),
+            p2a: P2A_MAINT_NS.load(Relaxed),
+        }
+    }
+}
+
+impl Drop for OptGuard {
+    fn drop(&mut self) {
+        let total = self.t0.elapsed().as_nanos() as u64;
+        let d1 = P1_WALK_NS.load(Relaxed).saturating_sub(self.p1);
+        let d2a = P2A_MAINT_NS.load(Relaxed).saturating_sub(self.p2a);
+        P2B_OPT_NS.fetch_add(total.saturating_sub(d1).saturating_sub(d2a), Relaxed);
+        P2B_CALLS.fetch_add(1, Relaxed);
+    }
 }

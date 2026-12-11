@@ -293,6 +293,8 @@ impl OptimalParser {
         mf: &mut MatchFinder,
         engine: &Engine,
     ) -> Symbol {
+        #[cfg(feature = "enc-attr")]
+        let _opt_guard = crate::enc::attr::OptGuard::start();
         // Book-keep the refresh counters for the symbol the drive just coded
         // (the previous call's decision).
         if let Some((_, back, coded_pos_state)) = self.last_symbol.take() {
@@ -610,44 +612,51 @@ impl OptimalParser {
     /// Refresh cached price tables whose counters ran out (the reference's
     /// lazy `update_prices`; counters are advanced per coded symbol).
     fn refresh_prices(&mut self, engine: &Engine) {
-        if self.align_counter == 0 {
-            self.align_counter = ALIGN_REFRESH;
-            let probs = engine.dist_align_probs();
-            for (i, slot) in self.align_prices.iter_mut().enumerate() {
-                *slot = get_reverse_bit_tree_price(probs, i as u32);
-            }
-        }
-        if self.dist_counter == 0 {
-            self.dist_counter = DIST_REFRESH;
-            // slot prices (incl. the direct-bits cost for far slots)
-            for ds in 0..REPS {
-                let slot_probs = engine.dist_slot_probs(ds);
-                for (slot, price) in self.dist_slot_prices[ds].iter_mut().enumerate() {
-                    *price = get_bit_tree_price(slot_probs, slot as u32);
-                }
-                let direct_rows = &mut self.dist_slot_prices[ds];
-                for (slot, price) in direct_rows.iter_mut().enumerate().skip(14) {
-                    let direct = (slot >> 1) - 1 - 4;
-                    *price += get_direct_bits_price(direct as u32);
-                }
-                for dist in 0..4 {
-                    self.full_dist_prices[ds][dist] = self.dist_slot_prices[ds][dist];
+        {
+            #[cfg(feature = "enc-attr")]
+            let _align_dist_guard =
+                crate::enc::attr::PhaseGuard::start(&crate::enc::attr::P2A_MAINT_NS);
+            if self.align_counter == 0 {
+                self.align_counter = ALIGN_REFRESH;
+                let probs = engine.dist_align_probs();
+                for (i, slot) in self.align_prices.iter_mut().enumerate() {
+                    *slot = get_reverse_bit_tree_price(probs, i as u32);
                 }
             }
-            // low distances: per-dist reverse-tree walk through each footer
-            let special = engine.dist_special_probs();
-            let mut dist = 4usize;
-            for slot in 4..14usize {
-                let footer_bits = (slot >> 1) - 1;
-                let base = (2 | (slot & 1)) << footer_bits;
-                let lo = crate::enc::engine::DIST_SPECIAL_INDEX[slot - 4];
-                let hi = crate::enc::engine::DIST_SPECIAL_END[slot - 4];
-                for _ in lo..hi {
-                    let price = get_reverse_bit_tree_price(&special[lo..hi], (dist - base) as u32);
-                    for ds in 0..REPS {
-                        self.full_dist_prices[ds][dist] = self.dist_slot_prices[ds][slot] + price;
+            if self.dist_counter == 0 {
+                self.dist_counter = DIST_REFRESH;
+                // slot prices (incl. the direct-bits cost for far slots)
+                for ds in 0..REPS {
+                    let slot_probs = engine.dist_slot_probs(ds);
+                    for (slot, price) in self.dist_slot_prices[ds].iter_mut().enumerate() {
+                        *price = get_bit_tree_price(slot_probs, slot as u32);
                     }
-                    dist += 1;
+                    let direct_rows = &mut self.dist_slot_prices[ds];
+                    for (slot, price) in direct_rows.iter_mut().enumerate().skip(14) {
+                        let direct = (slot >> 1) - 1 - 4;
+                        *price += get_direct_bits_price(direct as u32);
+                    }
+                    for dist in 0..4 {
+                        self.full_dist_prices[ds][dist] = self.dist_slot_prices[ds][dist];
+                    }
+                }
+                // low distances: per-dist reverse-tree walk through each footer
+                let special = engine.dist_special_probs();
+                let mut dist = 4usize;
+                for slot in 4..14usize {
+                    let footer_bits = (slot >> 1) - 1;
+                    let base = (2 | (slot & 1)) << footer_bits;
+                    let lo = crate::enc::engine::DIST_SPECIAL_INDEX[slot - 4];
+                    let hi = crate::enc::engine::DIST_SPECIAL_END[slot - 4];
+                    for _ in lo..hi {
+                        let price =
+                            get_reverse_bit_tree_price(&special[lo..hi], (dist - base) as u32);
+                        for ds in 0..REPS {
+                            self.full_dist_prices[ds][dist] =
+                                self.dist_slot_prices[ds][slot] + price;
+                        }
+                        dist += 1;
+                    }
                 }
             }
         }
@@ -725,6 +734,8 @@ impl OptimalParser {
     /// the committed one are not stored again.
     fn commit_scratch_row(row: &mut [u32], scratch: &[u32]) {
         #[cfg(feature = "enc-attr")]
+        let _maint_guard = crate::enc::attr::PhaseGuard::start(&crate::enc::attr::P2A_MAINT_NS);
+        #[cfg(feature = "enc-attr")]
         {
             let mut changed = 0u64;
             let mut same = 0u64;
@@ -756,6 +767,8 @@ impl OptimalParser {
         high: &[u16; 256],
         _for_match: bool,
     ) {
+        #[cfg(feature = "enc-attr")]
+        let _maint_guard = crate::enc::attr::PhaseGuard::start(&crate::enc::attr::P2A_MAINT_NS);
         let row: &mut Vec<u32> = &mut self.scratch_len_row;
         let span = self.len_prices_span;
         row.clear();
@@ -784,6 +797,8 @@ impl OptimalParser {
         high: &[u16; 256],
         for_match: bool,
     ) {
+        #[cfg(feature = "enc-attr")]
+        let _maint_guard = crate::enc::attr::PhaseGuard::start(&crate::enc::attr::P2A_MAINT_NS);
         let span = self.len_prices_span;
         let row: &mut [u32] = if for_match {
             &mut self.match_len_prices[pos_state * span..(pos_state + 1) * span]
