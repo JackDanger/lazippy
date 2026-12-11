@@ -1,195 +1,60 @@
-# cmd: perf stat -x, -e task-clock,cycles,instructions,branches,branch-misses,context-switches,page-faults -- taskset -c 0,1 encode_census --priced 512 --reps 1 /tmp/enccamp/members/mixed.bin
+# cmd: perf stat -x, -e task-clock,cycles,instructions,branches,branch-misses,context-switches,page-faults -- taskset -c 0,1 encode_census  --dict 8m --reps 1 /tmp/enccamp/members/mixed.bin
 member	unpacked	packed	wall_ms	mib_s
-mixed.bin	671072	133109	143.6	4.46
-[enc-attr] mixed.bin	FIND_CALLS      	0	0.000/B
-[enc-attr] mixed.bin	FM_CALLS        	131118	0.195/B
-[enc-attr] mixed.bin	FM_STEPS        	590048	0.879/B
-[enc-attr] mixed.bin	FM_COMPARES     	0	0.000/B
-[enc-attr] mixed.bin	CHAIN_STEPS     	0	0.000/B
-[enc-attr] mixed.bin	BYTE0_REJECTS   	0	0.000/B
-[enc-attr] mixed.bin	PREFIX_REJECTS  	0	0.000/B
-[enc-attr] mixed.bin	COMPARE_BYTES   	0	0.000/B
-[enc-attr] mixed.bin	DEPTH_EXHAUSTED 	0	0.000/B
-[enc-attr] mixed.bin	P_WALK          	1111	0.002/B
-[enc-attr] mixed.bin	P_LIT           	1108	0.002/B
-[enc-attr] mixed.bin	P_REP           	1	0.000/B
-[enc-attr] mixed.bin	P_NORM          	17	0.000/B
-[enc-attr] mixed.bin	P_TWO           	0	0.000/B
-[enc-attr] mixed.bin	LEN_REFRESH_CALLS	1846	0.003/B
-[enc-attr] mixed.bin	LEN_ROW_CHANGED 	0	0.000/B
-[enc-attr] mixed.bin	LEN_ROW_UNCHANGED	0	0.000/B
-[enc-attr] mixed.bin	RC_BITS         	1206367	1.798/B
-[enc-attr] mixed.bin	RC_DIRECT_BITS  	22	0.000/B
-[enc-attr] mixed.bin	SHIFT_LOW       	133109	0.198/B
-[enc-attr] mixed.bin	P1_WALK_NS      	24238083	36.118/B
-[enc-attr] mixed.bin	P2A_MAINT_NS    	3908664	5.825/B
-[enc-attr] mixed.bin	P2B_OPT_NS      	28642332	42.681/B
-[enc-attr] mixed.bin	P2B_CALLS       	133081	0.198/B
-[enc-attr] mixed.bin	P3_EMIT_NS      	15869350	23.648/B
-[enc-attr] mixed.bin	P4_COPY_NS      	4857194	7.238/B
-[enc-attr] mixed.bin	P5_INIT_NS      	16781142	25.006/B
-TOTAL	671072	133109	143.6	4.46
-146.38,msec,task-clock,146375999,100.00,0.994,CPUs utilized
-358273858,,cycles,109484242,74.00,2.448,GHz
-710049522,,instructions,109338742,74.00,1.98,insn per cycle
-129428487,,branches,110202632,75.00,884.219,M/sec
-946927,,branch-misses,73210624,50.00,0.73,of all branches
-0,,context-switches,146375999,100.00,0.000,/sec
-29308,,page-faults,146375999,100.00,200.224,K/sec
-# window end: OK r1-ours: post load 2 < 3 (2026-12-11T15:15:29+00:00)
-# cmd: perf stat -x, -e task-clock,cycles,instructions,branches,branch-misses,context-switches,page-faults -- taskset -c 0,1 encode_census --priced 512 --reps 1 /tmp/enccamp/members/mixed.bin
+mixed.bin	671072	133174	52.0	12.30
+TOTAL	671072	133174	52.0	12.30
+54.76,msec,task-clock,54758847,100.00,0.967,CPUs utilized
+132943439,,cycles,40794148,74.00,2.428,GHz
+199310036,,instructions,40835964,74.00,1.50,insn per cycle
+42523041,,branches,41182596,75.00,776.551,M/sec
+847171,,branch-misses,27499134,50.00,1.99,of all branches
+3,,context-switches,54758847,100.00,54.786,/sec
+12878,,page-faults,54758847,100.00,235.177,K/sec
+# window end: OK r1-ours: post load 1 < 3 (2026-12-11T15:25:01+00:00)
+# cmd: perf stat -x, -e task-clock,cycles,instructions,branches,branch-misses,context-switches,page-faults -- taskset -c 0,1 encode_census  --dict 8m --reps 1 /tmp/enccamp/members/mixed.bin
 member	unpacked	packed	wall_ms	mib_s
-mixed.bin	671072	133109	143.1	4.47
-[enc-attr] mixed.bin	FIND_CALLS      	0	0.000/B
-[enc-attr] mixed.bin	FM_CALLS        	131118	0.195/B
-[enc-attr] mixed.bin	FM_STEPS        	590048	0.879/B
-[enc-attr] mixed.bin	FM_COMPARES     	0	0.000/B
-[enc-attr] mixed.bin	CHAIN_STEPS     	0	0.000/B
-[enc-attr] mixed.bin	BYTE0_REJECTS   	0	0.000/B
-[enc-attr] mixed.bin	PREFIX_REJECTS  	0	0.000/B
-[enc-attr] mixed.bin	COMPARE_BYTES   	0	0.000/B
-[enc-attr] mixed.bin	DEPTH_EXHAUSTED 	0	0.000/B
-[enc-attr] mixed.bin	P_WALK          	1111	0.002/B
-[enc-attr] mixed.bin	P_LIT           	1108	0.002/B
-[enc-attr] mixed.bin	P_REP           	1	0.000/B
-[enc-attr] mixed.bin	P_NORM          	17	0.000/B
-[enc-attr] mixed.bin	P_TWO           	0	0.000/B
-[enc-attr] mixed.bin	LEN_REFRESH_CALLS	1846	0.003/B
-[enc-attr] mixed.bin	LEN_ROW_CHANGED 	0	0.000/B
-[enc-attr] mixed.bin	LEN_ROW_UNCHANGED	0	0.000/B
-[enc-attr] mixed.bin	RC_BITS         	1206367	1.798/B
-[enc-attr] mixed.bin	RC_DIRECT_BITS  	22	0.000/B
-[enc-attr] mixed.bin	SHIFT_LOW       	133109	0.198/B
-[enc-attr] mixed.bin	P1_WALK_NS      	24065732	35.862/B
-[enc-attr] mixed.bin	P2A_MAINT_NS    	3975067	5.923/B
-[enc-attr] mixed.bin	P2B_OPT_NS      	28602057	42.621/B
-[enc-attr] mixed.bin	P2B_CALLS       	133081	0.198/B
-[enc-attr] mixed.bin	P3_EMIT_NS      	15995950	23.836/B
-[enc-attr] mixed.bin	P4_COPY_NS      	4917137	7.327/B
-[enc-attr] mixed.bin	P5_INIT_NS      	15768381	23.497/B
-TOTAL	671072	133109	143.1	4.47
-145.76,msec,task-clock,145761247,100.00,0.994,CPUs utilized
-357716373,,cycles,108817842,74.00,2.454,GHz
-707933753,,instructions,109362044,75.00,1.98,insn per cycle
-127987284,,branches,109796718,75.00,878.061,M/sec
-982153,,branch-misses,72363732,49.00,0.77,of all branches
-3,,context-switches,145761247,100.00,20.582,/sec
-29308,,page-faults,145761247,100.00,201.069,K/sec
-# window end: OK r2-ours: post load 2 < 3 (2026-12-11T15:15:30+00:00)
-# cmd: perf stat -x, -e task-clock,cycles,instructions,branches,branch-misses,context-switches,page-faults -- taskset -c 0,1 encode_census --priced 512 --reps 1 /tmp/enccamp/members/mixed.bin
+mixed.bin	671072	133174	51.0	12.54
+TOTAL	671072	133174	51.0	12.54
+53.13,msec,task-clock,53125417,100.00,0.968,CPUs utilized
+129470163,,cycles,39087669,73.00,2.437,GHz
+215190349,,instructions,40133758,75.00,1.66,insn per cycle
+42494715,,branches,40132425,75.00,799.894,M/sec
+898850,,branch-misses,25984651,48.00,2.12,of all branches
+2,,context-switches,53125417,100.00,37.647,/sec
+12879,,page-faults,53125417,100.00,242.426,K/sec
+# window end: OK r2-ours: post load 1 < 3 (2026-12-11T15:25:01+00:00)
+# cmd: perf stat -x, -e task-clock,cycles,instructions,branches,branch-misses,context-switches,page-faults -- taskset -c 0,1 encode_census  --dict 8m --reps 1 /tmp/enccamp/members/mixed.bin
 member	unpacked	packed	wall_ms	mib_s
-mixed.bin	671072	133109	141.3	4.53
-[enc-attr] mixed.bin	FIND_CALLS      	0	0.000/B
-[enc-attr] mixed.bin	FM_CALLS        	131118	0.195/B
-[enc-attr] mixed.bin	FM_STEPS        	590048	0.879/B
-[enc-attr] mixed.bin	FM_COMPARES     	0	0.000/B
-[enc-attr] mixed.bin	CHAIN_STEPS     	0	0.000/B
-[enc-attr] mixed.bin	BYTE0_REJECTS   	0	0.000/B
-[enc-attr] mixed.bin	PREFIX_REJECTS  	0	0.000/B
-[enc-attr] mixed.bin	COMPARE_BYTES   	0	0.000/B
-[enc-attr] mixed.bin	DEPTH_EXHAUSTED 	0	0.000/B
-[enc-attr] mixed.bin	P_WALK          	1111	0.002/B
-[enc-attr] mixed.bin	P_LIT           	1108	0.002/B
-[enc-attr] mixed.bin	P_REP           	1	0.000/B
-[enc-attr] mixed.bin	P_NORM          	17	0.000/B
-[enc-attr] mixed.bin	P_TWO           	0	0.000/B
-[enc-attr] mixed.bin	LEN_REFRESH_CALLS	1846	0.003/B
-[enc-attr] mixed.bin	LEN_ROW_CHANGED 	0	0.000/B
-[enc-attr] mixed.bin	LEN_ROW_UNCHANGED	0	0.000/B
-[enc-attr] mixed.bin	RC_BITS         	1206367	1.798/B
-[enc-attr] mixed.bin	RC_DIRECT_BITS  	22	0.000/B
-[enc-attr] mixed.bin	SHIFT_LOW       	133109	0.198/B
-[enc-attr] mixed.bin	P1_WALK_NS      	24894362	37.096/B
-[enc-attr] mixed.bin	P2A_MAINT_NS    	3939755	5.871/B
-[enc-attr] mixed.bin	P2B_OPT_NS      	28241247	42.084/B
-[enc-attr] mixed.bin	P2B_CALLS       	133081	0.198/B
-[enc-attr] mixed.bin	P3_EMIT_NS      	16133984	24.042/B
-[enc-attr] mixed.bin	P4_COPY_NS      	4672748	6.963/B
-[enc-attr] mixed.bin	P5_INIT_NS      	15784500	23.521/B
-TOTAL	671072	133109	141.3	4.53
-144.06,msec,task-clock,144055451,100.00,0.994,CPUs utilized
-352307610,,cycles,108099567,75.00,2.446,GHz
-702191516,,instructions,108046482,75.00,1.99,insn per cycle
-127911785,,branches,108064913,75.00,887.934,M/sec
-914676,,branch-misses,71999507,49.00,0.72,of all branches
-1,,context-switches,144055451,100.00,6.942,/sec
-29307,,page-faults,144055451,100.00,203.442,K/sec
-# window end: OK r3-ours: post load 2 < 3 (2026-12-11T15:15:31+00:00)
-# cmd: perf stat -x, -e task-clock,cycles,instructions,branches,branch-misses,context-switches,page-faults -- taskset -c 0,1 encode_census --priced 512 --reps 1 /tmp/enccamp/members/mixed.bin
+mixed.bin	671072	133174	51.0	12.55
+TOTAL	671072	133174	51.0	12.55
+51.93,msec,task-clock,51925636,100.00,0.963,CPUs utilized
+126278623,,cycles,39234402,75.00,2.432,GHz
+212477415,,instructions,38915928,74.00,1.68,insn per cycle
+38070998,,branches,38969252,75.00,733.183,M/sec
+862445,,branch-misses,25966092,50.00,2.27,of all branches
+4,,context-switches,51925636,100.00,77.033,/sec
+12878,,page-faults,51925636,100.00,248.009,K/sec
+# window end: OK r3-ours: post load 1 < 3 (2026-12-11T15:25:02+00:00)
+# cmd: perf stat -x, -e task-clock,cycles,instructions,branches,branch-misses,context-switches,page-faults -- taskset -c 0,1 encode_census  --dict 8m --reps 1 /tmp/enccamp/members/mixed.bin
 member	unpacked	packed	wall_ms	mib_s
-mixed.bin	671072	133109	142.8	4.48
-[enc-attr] mixed.bin	FIND_CALLS      	0	0.000/B
-[enc-attr] mixed.bin	FM_CALLS        	131118	0.195/B
-[enc-attr] mixed.bin	FM_STEPS        	590048	0.879/B
-[enc-attr] mixed.bin	FM_COMPARES     	0	0.000/B
-[enc-attr] mixed.bin	CHAIN_STEPS     	0	0.000/B
-[enc-attr] mixed.bin	BYTE0_REJECTS   	0	0.000/B
-[enc-attr] mixed.bin	PREFIX_REJECTS  	0	0.000/B
-[enc-attr] mixed.bin	COMPARE_BYTES   	0	0.000/B
-[enc-attr] mixed.bin	DEPTH_EXHAUSTED 	0	0.000/B
-[enc-attr] mixed.bin	P_WALK          	1111	0.002/B
-[enc-attr] mixed.bin	P_LIT           	1108	0.002/B
-[enc-attr] mixed.bin	P_REP           	1	0.000/B
-[enc-attr] mixed.bin	P_NORM          	17	0.000/B
-[enc-attr] mixed.bin	P_TWO           	0	0.000/B
-[enc-attr] mixed.bin	LEN_REFRESH_CALLS	1846	0.003/B
-[enc-attr] mixed.bin	LEN_ROW_CHANGED 	0	0.000/B
-[enc-attr] mixed.bin	LEN_ROW_UNCHANGED	0	0.000/B
-[enc-attr] mixed.bin	RC_BITS         	1206367	1.798/B
-[enc-attr] mixed.bin	RC_DIRECT_BITS  	22	0.000/B
-[enc-attr] mixed.bin	SHIFT_LOW       	133109	0.198/B
-[enc-attr] mixed.bin	P1_WALK_NS      	24893615	37.095/B
-[enc-attr] mixed.bin	P2A_MAINT_NS    	3696105	5.508/B
-[enc-attr] mixed.bin	P2B_OPT_NS      	28277784	42.138/B
-[enc-attr] mixed.bin	P2B_CALLS       	133081	0.198/B
-[enc-attr] mixed.bin	P3_EMIT_NS      	16092553	23.980/B
-[enc-attr] mixed.bin	P4_COPY_NS      	4743811	7.069/B
-[enc-attr] mixed.bin	P5_INIT_NS      	15327899	22.841/B
-TOTAL	671072	133109	142.8	4.48
-145.41,msec,task-clock,145409071,100.00,0.993,CPUs utilized
-355957200,,cycles,108451251,74.00,2.448,GHz
-707274765,,instructions,109071550,75.00,1.99,insn per cycle
-128666278,,branches,109562796,75.00,884.857,M/sec
-952242,,branch-misses,72183796,49.00,0.74,of all branches
-2,,context-switches,145409071,100.00,13.754,/sec
-29306,,page-faults,145409071,100.00,201.542,K/sec
-# window end: OK r4-ours: post load 2 < 3 (2026-12-11T15:15:32+00:00)
-# cmd: perf stat -x, -e task-clock,cycles,instructions,branches,branch-misses,context-switches,page-faults -- taskset -c 0,1 encode_census --priced 512 --reps 1 /tmp/enccamp/members/mixed.bin
+mixed.bin	671072	133174	49.2	13.02
+TOTAL	671072	133174	49.2	13.02
+51.50,msec,task-clock,51503107,100.00,0.984,CPUs utilized
+125446592,,cycles,38530771,74.00,2.436,GHz
+217066443,,instructions,38493766,74.00,1.73,insn per cycle
+38132068,,branches,38516241,74.00,740.384,M/sec
+867038,,branch-misses,25996207,50.00,2.27,of all branches
+0,,context-switches,51503107,100.00,0.000,/sec
+12878,,page-faults,51503107,100.00,250.043,K/sec
+# window end: OK r4-ours: post load 1 < 3 (2026-12-11T15:25:02+00:00)
+# cmd: perf stat -x, -e task-clock,cycles,instructions,branches,branch-misses,context-switches,page-faults -- taskset -c 0,1 encode_census  --dict 8m --reps 1 /tmp/enccamp/members/mixed.bin
 member	unpacked	packed	wall_ms	mib_s
-mixed.bin	671072	133109	141.7	4.52
-[enc-attr] mixed.bin	FIND_CALLS      	0	0.000/B
-[enc-attr] mixed.bin	FM_CALLS        	131118	0.195/B
-[enc-attr] mixed.bin	FM_STEPS        	590048	0.879/B
-[enc-attr] mixed.bin	FM_COMPARES     	0	0.000/B
-[enc-attr] mixed.bin	CHAIN_STEPS     	0	0.000/B
-[enc-attr] mixed.bin	BYTE0_REJECTS   	0	0.000/B
-[enc-attr] mixed.bin	PREFIX_REJECTS  	0	0.000/B
-[enc-attr] mixed.bin	COMPARE_BYTES   	0	0.000/B
-[enc-attr] mixed.bin	DEPTH_EXHAUSTED 	0	0.000/B
-[enc-attr] mixed.bin	P_WALK          	1111	0.002/B
-[enc-attr] mixed.bin	P_LIT           	1108	0.002/B
-[enc-attr] mixed.bin	P_REP           	1	0.000/B
-[enc-attr] mixed.bin	P_NORM          	17	0.000/B
-[enc-attr] mixed.bin	P_TWO           	0	0.000/B
-[enc-attr] mixed.bin	LEN_REFRESH_CALLS	1846	0.003/B
-[enc-attr] mixed.bin	LEN_ROW_CHANGED 	0	0.000/B
-[enc-attr] mixed.bin	LEN_ROW_UNCHANGED	0	0.000/B
-[enc-attr] mixed.bin	RC_BITS         	1206367	1.798/B
-[enc-attr] mixed.bin	RC_DIRECT_BITS  	22	0.000/B
-[enc-attr] mixed.bin	SHIFT_LOW       	133109	0.198/B
-[enc-attr] mixed.bin	P1_WALK_NS      	24927168	37.145/B
-[enc-attr] mixed.bin	P2A_MAINT_NS    	3868641	5.765/B
-[enc-attr] mixed.bin	P2B_OPT_NS      	28814403	42.938/B
-[enc-attr] mixed.bin	P2B_CALLS       	133081	0.198/B
-[enc-attr] mixed.bin	P3_EMIT_NS      	16124697	24.028/B
-[enc-attr] mixed.bin	P4_COPY_NS      	4961628	7.394/B
-[enc-attr] mixed.bin	P5_INIT_NS      	14946691	22.273/B
-TOTAL	671072	133109	141.7	4.52
-144.28,msec,task-clock,144275691,100.00,0.993,CPUs utilized
-353026539,,cycles,108292826,75.00,2.447,GHz
-706392109,,instructions,108261729,75.00,2.00,insn per cycle
-129059029,,branches,108695475,75.00,894.531,M/sec
-937574,,branch-misses,71594178,49.00,0.73,of all branches
-4,,context-switches,144275691,100.00,27.725,/sec
-29308,,page-faults,144275691,100.00,203.139,K/sec
-# window end: OK r5-ours: post load 2 < 3 (2026-12-11T15:15:32+00:00)
+mixed.bin	671072	133174	48.7	13.13
+TOTAL	671072	133174	48.7	13.13
+51.18,msec,task-clock,51184365,100.00,0.982,CPUs utilized
+125251847,,cycles,38216453,74.00,2.447,GHz
+198793587,,instructions,38206639,74.00,1.59,insn per cycle
+38639321,,branches,38857876,75.00,754.905,M/sec
+823334,,branch-misses,25304215,49.00,2.13,of all branches
+2,,context-switches,51184365,100.00,39.074,/sec
+12879,,page-faults,51184365,100.00,251.620,K/sec
+# window end: OK r5-ours: post load 1 < 3 (2026-12-11T15:25:03+00:00)

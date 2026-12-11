@@ -1,195 +1,60 @@
-# cmd: perf stat -x, -e task-clock,cycles,instructions,branches,branch-misses,context-switches,page-faults -- taskset -c 0,1 encode_census --priced 512 --reps 1 /tmp/enccamp/members/text.bin
+# cmd: perf stat -x, -e task-clock,cycles,instructions,branches,branch-misses,context-switches,page-faults -- taskset -c 0,1 encode_census  --dict 8m --reps 1 /tmp/enccamp/members/text.bin
 member	unpacked	packed	wall_ms	mib_s
-text.bin	2097152	614402	1852.3	1.08
-[enc-attr] text.bin	FIND_CALLS      	0	0.000/B
-[enc-attr] text.bin	FM_CALLS        	2055626	0.980/B
-[enc-attr] text.bin	FM_STEPS        	17411005	8.302/B
-[enc-attr] text.bin	FM_COMPARES     	0	0.000/B
-[enc-attr] text.bin	CHAIN_STEPS     	0	0.000/B
-[enc-attr] text.bin	BYTE0_REJECTS   	0	0.000/B
-[enc-attr] text.bin	PREFIX_REJECTS  	0	0.000/B
-[enc-attr] text.bin	COMPARE_BYTES   	0	0.000/B
-[enc-attr] text.bin	DEPTH_EXHAUSTED 	0	0.000/B
-[enc-attr] text.bin	P_WALK          	2049507	0.977/B
-[enc-attr] text.bin	P_LIT           	921283	0.439/B
-[enc-attr] text.bin	P_REP           	2041031	0.973/B
-[enc-attr] text.bin	P_NORM          	14247082	6.794/B
-[enc-attr] text.bin	P_TWO           	71861	0.034/B
-[enc-attr] text.bin	LEN_REFRESH_CALLS	4546	0.002/B
-[enc-attr] text.bin	LEN_ROW_CHANGED 	0	0.000/B
-[enc-attr] text.bin	LEN_ROW_UNCHANGED	0	0.000/B
-[enc-attr] text.bin	RC_BITS         	4056679	1.934/B
-[enc-attr] text.bin	RC_DIRECT_BITS  	1967835	0.938/B
-[enc-attr] text.bin	SHIFT_LOW       	614402	0.293/B
-[enc-attr] text.bin	P1_WALK_NS      	1150560769	548.630/B
-[enc-attr] text.bin	P2A_MAINT_NS    	13646290	6.507/B
-[enc-attr] text.bin	P2B_OPT_NS      	535219543	255.213/B
-[enc-attr] text.bin	P2B_CALLS       	271797	0.130/B
-[enc-attr] text.bin	P3_EMIT_NS      	58580481	27.933/B
-[enc-attr] text.bin	P4_COPY_NS      	9917184	4.729/B
-[enc-attr] text.bin	P5_INIT_NS      	15161987	7.230/B
-TOTAL	2097152	614402	1852.3	1.08
-1855.05,msec,task-clock,1855051938,100.00,0.999,CPUs utilized
-4526191538,,cycles,1391315706,75.00,2.440,GHz
-6500817353,,instructions,1390695690,74.00,1.44,insn per cycle
-1109995837,,branches,1391448833,75.00,598.364,M/sec
-40489775,,branch-misses,927959353,50.00,3.65,of all branches
-16,,context-switches,1855051938,100.00,8.625,/sec
-30121,,page-faults,1855051938,100.00,16.237,K/sec
-# window end: OK r1-ours: post load 2 < 3 (2026-12-11T15:15:35+00:00)
-# cmd: perf stat -x, -e task-clock,cycles,instructions,branches,branch-misses,context-switches,page-faults -- taskset -c 0,1 encode_census --priced 512 --reps 1 /tmp/enccamp/members/text.bin
+text.bin	2097152	698427	846.6	2.36
+TOTAL	2097152	698427	846.6	2.36
+847.97,msec,task-clock,847973134,100.00,0.997,CPUs utilized
+2060902200,,cycles,635490242,74.00,2.430,GHz
+1343775191,,instructions,636030142,75.00,0.65,insn per cycle
+355224597,,branches,636079244,75.00,418.910,M/sec
+5890885,,branch-misses,423836882,49.00,1.66,of all branches
+23,,context-switches,847973134,100.00,27.124,/sec
+13715,,page-faults,847973134,100.00,16.174,K/sec
+# window end: OK r1-ours: post load 1 < 3 (2026-12-11T15:25:04+00:00)
+# cmd: perf stat -x, -e task-clock,cycles,instructions,branches,branch-misses,context-switches,page-faults -- taskset -c 0,1 encode_census  --dict 8m --reps 1 /tmp/enccamp/members/text.bin
 member	unpacked	packed	wall_ms	mib_s
-text.bin	2097152	614402	1867.5	1.07
-[enc-attr] text.bin	FIND_CALLS      	0	0.000/B
-[enc-attr] text.bin	FM_CALLS        	2055626	0.980/B
-[enc-attr] text.bin	FM_STEPS        	17411005	8.302/B
-[enc-attr] text.bin	FM_COMPARES     	0	0.000/B
-[enc-attr] text.bin	CHAIN_STEPS     	0	0.000/B
-[enc-attr] text.bin	BYTE0_REJECTS   	0	0.000/B
-[enc-attr] text.bin	PREFIX_REJECTS  	0	0.000/B
-[enc-attr] text.bin	COMPARE_BYTES   	0	0.000/B
-[enc-attr] text.bin	DEPTH_EXHAUSTED 	0	0.000/B
-[enc-attr] text.bin	P_WALK          	2049507	0.977/B
-[enc-attr] text.bin	P_LIT           	921283	0.439/B
-[enc-attr] text.bin	P_REP           	2041031	0.973/B
-[enc-attr] text.bin	P_NORM          	14247082	6.794/B
-[enc-attr] text.bin	P_TWO           	71861	0.034/B
-[enc-attr] text.bin	LEN_REFRESH_CALLS	4546	0.002/B
-[enc-attr] text.bin	LEN_ROW_CHANGED 	0	0.000/B
-[enc-attr] text.bin	LEN_ROW_UNCHANGED	0	0.000/B
-[enc-attr] text.bin	RC_BITS         	4056679	1.934/B
-[enc-attr] text.bin	RC_DIRECT_BITS  	1967835	0.938/B
-[enc-attr] text.bin	SHIFT_LOW       	614402	0.293/B
-[enc-attr] text.bin	P1_WALK_NS      	1159357827	552.825/B
-[enc-attr] text.bin	P2A_MAINT_NS    	13784410	6.573/B
-[enc-attr] text.bin	P2B_OPT_NS      	535714539	255.449/B
-[enc-attr] text.bin	P2B_CALLS       	271797	0.130/B
-[enc-attr] text.bin	P3_EMIT_NS      	59941516	28.582/B
-[enc-attr] text.bin	P4_COPY_NS      	10350239	4.935/B
-[enc-attr] text.bin	P5_INIT_NS      	17232729	8.217/B
-TOTAL	2097152	614402	1867.5	1.07
-1864.60,msec,task-clock,1864602618,100.00,0.996,CPUs utilized
-4535565103,,cycles,1397269626,74.00,2.432,GHz
-6504576915,,instructions,1398762892,75.00,1.43,insn per cycle
-1109414021,,branches,1400199454,75.00,594.987,M/sec
-40567344,,branch-misses,930242890,49.00,3.66,of all branches
-160,,context-switches,1864602618,100.00,85.809,/sec
-30124,,page-faults,1864602618,100.00,16.156,K/sec
-# window end: OK r2-ours: post load 2 < 3 (2026-12-11T15:15:44+00:00)
-# cmd: perf stat -x, -e task-clock,cycles,instructions,branches,branch-misses,context-switches,page-faults -- taskset -c 0,1 encode_census --priced 512 --reps 1 /tmp/enccamp/members/text.bin
+text.bin	2097152	698427	907.3	2.20
+TOTAL	2097152	698427	907.3	2.20
+889.38,msec,task-clock,889380642,100.00,0.976,CPUs utilized
+2160893620,,cycles,666462822,74.00,2.430,GHz
+1339807983,,instructions,667120404,75.00,0.62,insn per cycle
+356464677,,branches,667744918,75.00,400.801,M/sec
+5877310,,branch-misses,443895962,49.00,1.65,of all branches
+17,,context-switches,889380642,100.00,19.114,/sec
+13716,,page-faults,889380642,100.00,15.422,K/sec
+# window end: OK r2-ours: post load 1 < 3 (2026-12-11T15:25:11+00:00)
+# cmd: perf stat -x, -e task-clock,cycles,instructions,branches,branch-misses,context-switches,page-faults -- taskset -c 0,1 encode_census  --dict 8m --reps 1 /tmp/enccamp/members/text.bin
 member	unpacked	packed	wall_ms	mib_s
-text.bin	2097152	614402	1831.5	1.09
-[enc-attr] text.bin	FIND_CALLS      	0	0.000/B
-[enc-attr] text.bin	FM_CALLS        	2055626	0.980/B
-[enc-attr] text.bin	FM_STEPS        	17411005	8.302/B
-[enc-attr] text.bin	FM_COMPARES     	0	0.000/B
-[enc-attr] text.bin	CHAIN_STEPS     	0	0.000/B
-[enc-attr] text.bin	BYTE0_REJECTS   	0	0.000/B
-[enc-attr] text.bin	PREFIX_REJECTS  	0	0.000/B
-[enc-attr] text.bin	COMPARE_BYTES   	0	0.000/B
-[enc-attr] text.bin	DEPTH_EXHAUSTED 	0	0.000/B
-[enc-attr] text.bin	P_WALK          	2049507	0.977/B
-[enc-attr] text.bin	P_LIT           	921283	0.439/B
-[enc-attr] text.bin	P_REP           	2041031	0.973/B
-[enc-attr] text.bin	P_NORM          	14247082	6.794/B
-[enc-attr] text.bin	P_TWO           	71861	0.034/B
-[enc-attr] text.bin	LEN_REFRESH_CALLS	4546	0.002/B
-[enc-attr] text.bin	LEN_ROW_CHANGED 	0	0.000/B
-[enc-attr] text.bin	LEN_ROW_UNCHANGED	0	0.000/B
-[enc-attr] text.bin	RC_BITS         	4056679	1.934/B
-[enc-attr] text.bin	RC_DIRECT_BITS  	1967835	0.938/B
-[enc-attr] text.bin	SHIFT_LOW       	614402	0.293/B
-[enc-attr] text.bin	P1_WALK_NS      	1127579750	537.672/B
-[enc-attr] text.bin	P2A_MAINT_NS    	13654914	6.511/B
-[enc-attr] text.bin	P2B_OPT_NS      	531665507	253.518/B
-[enc-attr] text.bin	P2B_CALLS       	271797	0.130/B
-[enc-attr] text.bin	P3_EMIT_NS      	59213436	28.235/B
-[enc-attr] text.bin	P4_COPY_NS      	10797262	5.149/B
-[enc-attr] text.bin	P5_INIT_NS      	17406944	8.300/B
-TOTAL	2097152	614402	1831.5	1.09
-1834.64,msec,task-clock,1834637974,100.00,0.999,CPUs utilized
-4473625240,,cycles,1376101620,75.00,2.438,GHz
-6461678036,,instructions,1375442770,74.00,1.44,insn per cycle
-1107432284,,branches,1376484409,75.00,603.624,M/sec
-40943026,,branch-misses,917348769,50.00,3.70,of all branches
-11,,context-switches,1834637974,100.00,5.996,/sec
-30123,,page-faults,1834637974,100.00,16.419,K/sec
-# window end: OK r3-ours: post load 2 < 3 (2026-12-11T15:15:54+00:00)
-# cmd: perf stat -x, -e task-clock,cycles,instructions,branches,branch-misses,context-switches,page-faults -- taskset -c 0,1 encode_census --priced 512 --reps 1 /tmp/enccamp/members/text.bin
+text.bin	2097152	698427	863.0	2.32
+TOTAL	2097152	698427	863.0	2.32
+864.75,msec,task-clock,864746780,100.00,0.997,CPUs utilized
+2103786272,,cycles,648460513,74.00,2.433,GHz
+1342081511,,instructions,649163565,75.00,0.64,insn per cycle
+352769483,,branches,648741868,75.00,407.945,M/sec
+5967031,,branch-misses,431588127,49.00,1.69,of all branches
+8,,context-switches,864746780,100.00,9.251,/sec
+13714,,page-faults,864746780,100.00,15.859,K/sec
+# window end: OK r3-ours: post load 1 < 3 (2026-12-11T15:25:17+00:00)
+# cmd: perf stat -x, -e task-clock,cycles,instructions,branches,branch-misses,context-switches,page-faults -- taskset -c 0,1 encode_census  --dict 8m --reps 1 /tmp/enccamp/members/text.bin
 member	unpacked	packed	wall_ms	mib_s
-text.bin	2097152	614402	1816.7	1.10
-[enc-attr] text.bin	FIND_CALLS      	0	0.000/B
-[enc-attr] text.bin	FM_CALLS        	2055626	0.980/B
-[enc-attr] text.bin	FM_STEPS        	17411005	8.302/B
-[enc-attr] text.bin	FM_COMPARES     	0	0.000/B
-[enc-attr] text.bin	CHAIN_STEPS     	0	0.000/B
-[enc-attr] text.bin	BYTE0_REJECTS   	0	0.000/B
-[enc-attr] text.bin	PREFIX_REJECTS  	0	0.000/B
-[enc-attr] text.bin	COMPARE_BYTES   	0	0.000/B
-[enc-attr] text.bin	DEPTH_EXHAUSTED 	0	0.000/B
-[enc-attr] text.bin	P_WALK          	2049507	0.977/B
-[enc-attr] text.bin	P_LIT           	921283	0.439/B
-[enc-attr] text.bin	P_REP           	2041031	0.973/B
-[enc-attr] text.bin	P_NORM          	14247082	6.794/B
-[enc-attr] text.bin	P_TWO           	71861	0.034/B
-[enc-attr] text.bin	LEN_REFRESH_CALLS	4546	0.002/B
-[enc-attr] text.bin	LEN_ROW_CHANGED 	0	0.000/B
-[enc-attr] text.bin	LEN_ROW_UNCHANGED	0	0.000/B
-[enc-attr] text.bin	RC_BITS         	4056679	1.934/B
-[enc-attr] text.bin	RC_DIRECT_BITS  	1967835	0.938/B
-[enc-attr] text.bin	SHIFT_LOW       	614402	0.293/B
-[enc-attr] text.bin	P1_WALK_NS      	1115599252	531.959/B
-[enc-attr] text.bin	P2A_MAINT_NS    	13812881	6.586/B
-[enc-attr] text.bin	P2B_OPT_NS      	532326909	253.833/B
-[enc-attr] text.bin	P2B_CALLS       	271797	0.130/B
-[enc-attr] text.bin	P3_EMIT_NS      	59424849	28.336/B
-[enc-attr] text.bin	P4_COPY_NS      	10650445	5.079/B
-[enc-attr] text.bin	P5_INIT_NS      	15237338	7.266/B
-TOTAL	2097152	614402	1816.7	1.10
-1819.71,msec,task-clock,1819713126,100.00,0.999,CPUs utilized
-4463405174,,cycles,1364570458,74.00,2.453,GHz
-6468875910,,instructions,1364887838,75.00,1.45,insn per cycle
-1108551412,,branches,1364830038,75.00,609.190,M/sec
-40853563,,branch-misses,909708376,49.00,3.69,of all branches
-19,,context-switches,1819713126,100.00,10.441,/sec
-30122,,page-faults,1819713126,100.00,16.553,K/sec
-# window end: OK r4-ours: post load 2 < 3 (2026-12-11T15:16:04+00:00)
-# cmd: perf stat -x, -e task-clock,cycles,instructions,branches,branch-misses,context-switches,page-faults -- taskset -c 0,1 encode_census --priced 512 --reps 1 /tmp/enccamp/members/text.bin
+text.bin	2097152	698427	844.8	2.37
+TOTAL	2097152	698427	844.8	2.37
+847.83,msec,task-clock,847827395,100.00,0.999,CPUs utilized
+2073542860,,cycles,636001305,75.00,2.446,GHz
+1342400348,,instructions,635886340,75.00,0.65,insn per cycle
+352019778,,branches,635781150,74.00,415.202,M/sec
+5946725,,branch-misses,423987300,50.00,1.69,of all branches
+9,,context-switches,847827395,100.00,10.615,/sec
+13713,,page-faults,847827395,100.00,16.174,K/sec
+# window end: OK r4-ours: post load 1 < 3 (2026-12-11T15:25:24+00:00)
+# cmd: perf stat -x, -e task-clock,cycles,instructions,branches,branch-misses,context-switches,page-faults -- taskset -c 0,1 encode_census  --dict 8m --reps 1 /tmp/enccamp/members/text.bin
 member	unpacked	packed	wall_ms	mib_s
-text.bin	2097152	614402	1812.5	1.10
-[enc-attr] text.bin	FIND_CALLS      	0	0.000/B
-[enc-attr] text.bin	FM_CALLS        	2055626	0.980/B
-[enc-attr] text.bin	FM_STEPS        	17411005	8.302/B
-[enc-attr] text.bin	FM_COMPARES     	0	0.000/B
-[enc-attr] text.bin	CHAIN_STEPS     	0	0.000/B
-[enc-attr] text.bin	BYTE0_REJECTS   	0	0.000/B
-[enc-attr] text.bin	PREFIX_REJECTS  	0	0.000/B
-[enc-attr] text.bin	COMPARE_BYTES   	0	0.000/B
-[enc-attr] text.bin	DEPTH_EXHAUSTED 	0	0.000/B
-[enc-attr] text.bin	P_WALK          	2049507	0.977/B
-[enc-attr] text.bin	P_LIT           	921283	0.439/B
-[enc-attr] text.bin	P_REP           	2041031	0.973/B
-[enc-attr] text.bin	P_NORM          	14247082	6.794/B
-[enc-attr] text.bin	P_TWO           	71861	0.034/B
-[enc-attr] text.bin	LEN_REFRESH_CALLS	4546	0.002/B
-[enc-attr] text.bin	LEN_ROW_CHANGED 	0	0.000/B
-[enc-attr] text.bin	LEN_ROW_UNCHANGED	0	0.000/B
-[enc-attr] text.bin	RC_BITS         	4056679	1.934/B
-[enc-attr] text.bin	RC_DIRECT_BITS  	1967835	0.938/B
-[enc-attr] text.bin	SHIFT_LOW       	614402	0.293/B
-[enc-attr] text.bin	P1_WALK_NS      	1113390352	530.906/B
-[enc-attr] text.bin	P2A_MAINT_NS    	14117667	6.732/B
-[enc-attr] text.bin	P2B_OPT_NS      	528493951	252.006/B
-[enc-attr] text.bin	P2B_CALLS       	271797	0.130/B
-[enc-attr] text.bin	P3_EMIT_NS      	59529547	28.386/B
-[enc-attr] text.bin	P4_COPY_NS      	10465034	4.990/B
-[enc-attr] text.bin	P5_INIT_NS      	16104143	7.679/B
-TOTAL	2097152	614402	1812.5	1.10
-1816.37,msec,task-clock,1816369244,100.00,0.999,CPUs utilized
-4432234849,,cycles,1362111855,74.00,2.440,GHz
-6504796794,,instructions,1362214794,74.00,1.47,insn per cycle
-1109877006,,branches,1362688143,75.00,611.042,M/sec
-40512005,,branch-misses,907835551,49.00,3.65,of all branches
-14,,context-switches,1816369244,100.00,7.708,/sec
-30121,,page-faults,1816369244,100.00,16.583,K/sec
-# window end: OK r5-ours: post load 2 < 3 (2026-12-11T15:16:13+00:00)
+text.bin	2097152	698427	800.8	2.50
+TOTAL	2097152	698427	800.8	2.50
+803.83,msec,task-clock,803831500,100.00,0.999,CPUs utilized
+1966561472,,cycles,603016869,75.00,2.446,GHz
+1345377939,,instructions,602933552,75.00,0.68,insn per cycle
+351858772,,branches,602799509,74.00,437.727,M/sec
+5979108,,branch-misses,401929939,50.00,1.70,of all branches
+9,,context-switches,803831500,100.00,11.196,/sec
+13716,,page-faults,803831500,100.00,17.063,K/sec
+# window end: OK r5-ours: post load 1 < 3 (2026-12-11T15:25:30+00:00)

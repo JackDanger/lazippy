@@ -108,6 +108,23 @@ sample floor); the in-engine ns rows quote it.
 
 ## Verdict — where the wall lives
 
+### The greedy cross-check (this slice's second protocol pass, same gate)
+
+`CAMPAIGN_TIER_ARGS=""` (the production greedy tier) on the **default**
+build (no instrumentation wall cost, mirroring the audit's own rows),
+med-of-5 as above; raw logs `/tmp/enccamp/greedy-default/*`:
+
+| member | ours-greedy wall (default, med) | twin26 | ratio | class med (ours / twin26) |
+|---|---:|---:|---:|---|
+| mixed | 51.93 ms | 37.81 ms | 1.373× | ours P3-emit **51.1%** + P1 34.0% + P4 8.7% / twin P1 77.8% + P3 17.7% |
+| text | 847.97 ms | 1245.34 ms | 0.681× | ours P1 66.9% + P3 15.1% / twin P1 50.3% + P2b 42.2% |
+| fp | 722.02 ms | 840.98 ms | 0.858× | ours P1 50.0% + P3 31.7% / twin P1 46.7% + P2b 29.9% + P3 21.0% |
+
+(ours-greedy table's A2 verdict rides this section; the share medians
+come from `seg_class_med.py` over the five class windows per side.)
+
+### The priced-tier verdict
+
 1. **The dominant segment, by measurement: the match-finder walk (P1),
    with the optimum-walk pricing (P2b) as the second term** — on both
    engines. Encoder-instruction shares: ours P1 25.9/25.1/16.4% vs
@@ -159,7 +176,7 @@ sample floor); the in-engine ns rows quote it.
 | # | prior claim | standing receipt + command | this receipt's verdict |
 |---|---|---|---|
 | A1 | Priced tier = **1.20–2.60× codec-level** of the 7-Zip SDK at matched settings (census dict) | `study/confidence-audit-lazippy.md` encode GRID (`--priced` rows vs `sevenzip_sdk_c25`, dict 8 MiB) + LANE_AGREEMENT row (7zippy `docs/board/sprint-2026-11-30/LANE_AGREEMENT.md:29`) | **Confirm for text/fp, exceed for mixed**: ours wall ratios at the same pinned settings 1.53× (text), 1.87× (fp), 3.97× (mixed, and 2.34× on the default build's short probe) — the band's upper end does not cover this shape's fresh-process window; rows and differences stated |
-| A2 | At the **26.06 pin** the mixed row reads **+47.8%** (`7z#38` receipt) | `study/adversarial-competitors.md` (PR #38 `d82058b`): ours_greedy ÷ `sevenzip_sdk_c26` mixed **0.676 / 0.670**; the receipt names the 25.01→26.06 delta as range-emitter codegen (`low2` carry hoist, `sym >>= 1` off the parity read, `posState&nbsp;<<` hoists) — 18 lines, byte-identical | **PENDING for its own tier** (this slice runs priced@512, not greedy; no coder changes): the instrument's P3-emit shares name the corner: ours emit 0.8–2.4% of encoder instructions, twin26 6.2–21.0% — a greedy-tier cross-check row rides next |
+| A2 | At the **26.06 pin** the mixed row reads **+47.8%** (`7z#38` receipt) | `study/adversarial-competitors.md` (PR #38 `d82058b`): ours_greedy ÷ `sevenzip_sdk_c26` mixed **0.676 / 0.670**; the receipt names the 25.01→26.06 delta as range-emitter codegen (`low2` carry hoist, `sym >>= 1` off the parity read, `posState&nbsp;<<` hoists) — 18 lines, byte-identical | **CONFIRMED, and located by segment** (the greedy cross-check rows below, this receipt): ours-greedy ÷ twin26 wall on mixed = **1.373×** in this protocol's fresh-window med-of-5 (the pinned criterion rows' 0.676/0.670 = 1.48× at their engine loop) — the deficit's class location: ours' **P3-emit share 51.1%** of the encoder's instructions (P4-copy 8.7%) vs the C leg's emit 17.7% — the pinned emit-codegen story survives its own segment split; ours P3 carries the row. Text/fp greedy rows stay ours-under (0.681×/0.858× walls; the pinned 0.60×/0.82× class) |
 | A3 | **LAZIPPY_PRICE_AMORT** (skip-commit store, PR #32, byte-identical) re-measured **NO-GO: 0.979–1.029× = noise** (round 2) | `study/adversarial-encode.md` grid3 rows (base vs `amort`; `grid3.sh`; `LAZIPPY_PRICE_AMORT=1 … encode_census --dict 1m …`) | **Confirmed bounded**: the amort lever's target class (P2a stores) reads 1.6–12.8% of encoder instructions at the 8 MiB pin; a lever bounded by that ceiling cannot move the wall beyond ~0.6–13% even at total elimination — consistent with the NO-GO receipt |
 | A4 | Folklore: **"price recompute dominates"** | tension in `encode-priced-wall.md` verdict 4; never segment-proven | **REFUTED at the table-maintenance reading** (P2a shares above); **at the P2b reading** the optimum-walk is a co-leader on text/fp but ours is at **parity per byte** (253.8 vs 242.5 ns/B) — there is no per-event-pricing dominance to chase |
 | A5 | The **finder is at twin parity** (already walks 7-Zip's step count) | `encode-priced-wall.md` verdict 1 (tree steps/B parity at dict 1 MiB) | **Superseded at dict 8 MiB**: ours' P1 reads **1.85×** the C walk's per-byte time on both in-engine instruments (ns clocks: 537.7 vs 291.4 ns/B text; the sampled-class instruction read reads 778 vs 639 Ir/B ≈ 1.22× — the two reads differ by their own noise models, both above parity) — dict-1 MiB parity does not carry to the pinned dict |

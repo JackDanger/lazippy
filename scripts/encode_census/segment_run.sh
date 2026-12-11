@@ -54,9 +54,9 @@ our_window() {
     gate "$tag" || return 1
     {
         echo "# cmd: perf stat -x, -e $(perf_events) -- taskset -c $PINS" \
-            "encode_census --priced 512 --reps 1 $MEMBER"
+            "encode_census ${CAMPAIGN_TIER_ARGS---priced 512} --dict 8m --reps 1 $MEMBER"
         perf stat -x, -e "$(perf_events)" -- taskset -c "$PINS" \
-            "$ROOT/target/release/examples/encode_census" --priced 512 --dict 8m --reps 1 "$MEMBER" 2>&1
+            "$ROOT/target/release/examples/encode_census" ${CAMPAIGN_TIER_ARGS---priced 512} --dict 8m --reps 1 "$MEMBER" 2>&1
         echo "# window end: $(post_check "$tag")"
     } >> "$OUT/ours.$(basename "$MEMBER").log"
 }
@@ -88,7 +88,7 @@ run_rounds() {
         our_window "r${r}-ours"
         twin_window "r${r}-twin"
         class_window "r${r}-ours-class" ours \
-            target/release/examples/encode_census --priced 512 --dict 8m --reps 1 "$MEMBER"
+            target/release/examples/encode_census ${CAMPAIGN_TIER_ARGS---priced 512} --dict 8m --reps 1 "$MEMBER"
         class_window "r${r}-twin-class" twin26 \
             /tmp/7zdrv26/lzenc26_attr "$MEMBER"
         printf '=== round %s done ===\n' "$r"
