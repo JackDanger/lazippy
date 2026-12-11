@@ -1,0 +1,37 @@
+member	unpacked	packed	wall_ms	mib_s
+mixed.bin	671072	133109	234.6	2.73
+[enc-attr] mixed.bin	FIND_CALLS      	0	0.000/B
+[enc-attr] mixed.bin	FM_CALLS        	131118	0.195/B
+[enc-attr] mixed.bin	FM_STEPS        	603940	0.900/B
+[enc-attr] mixed.bin	FM_COMPARES     	0	0.000/B
+[enc-attr] mixed.bin	CHAIN_STEPS     	0	0.000/B
+[enc-attr] mixed.bin	BYTE0_REJECTS   	0	0.000/B
+[enc-attr] mixed.bin	PREFIX_REJECTS  	0	0.000/B
+[enc-attr] mixed.bin	COMPARE_BYTES   	0	0.000/B
+[enc-attr] mixed.bin	DEPTH_EXHAUSTED 	0	0.000/B
+[enc-attr] mixed.bin	P_WALK          	1111	0.002/B
+[enc-attr] mixed.bin	P_LIT           	1108	0.002/B
+[enc-attr] mixed.bin	P_REP           	1	0.000/B
+[enc-attr] mixed.bin	P_NORM          	17	0.000/B
+[enc-attr] mixed.bin	P_TWO           	0	0.000/B
+[enc-attr] mixed.bin	LEN_REFRESH_CALLS	1846	0.003/B
+[enc-attr] mixed.bin	LEN_ROW_CHANGED 	0	0.000/B
+[enc-attr] mixed.bin	LEN_ROW_UNCHANGED	0	0.000/B
+[enc-attr] mixed.bin	RC_BITS         	1206367	1.798/B
+[enc-attr] mixed.bin	RC_DIRECT_BITS  	22	0.000/B
+[enc-attr] mixed.bin	SHIFT_LOW       	133109	0.198/B
+[enc-attr] mixed.bin	P1_WALK_NS      	67139105	100.048/B
+[enc-attr] mixed.bin	P2A_MAINT_NS    	3815912	5.686/B
+[enc-attr] mixed.bin	P2B_OPT_NS      	67390682	100.422/B
+[enc-attr] mixed.bin	P2B_CALLS       	133081	0.198/B
+[enc-attr] mixed.bin	P3_EMIT_NS      	33219857	49.503/B
+[enc-attr] mixed.bin	P4_COPY_NS      	20524937	30.585/B
+[enc-attr] mixed.bin	P5_INIT_NS      	6677916	9.951/B
+TOTAL	671072	133109	234.6	2.73
+115.17,msec,task-clock,115166894,100.00,0.467,CPUs utilized
+269152208,,cycles,86235396,74.00,2.337,GHz
+549936605,,instructions,86508542,75.00,2.04,insn per cycle
+100212361,,branches,87024650,75.00,870.149,M/sec
+1058658,,branch-misses,56800596,49.00,1.06,of all branches
+70,,context-switches,115166894,100.00,607.814,/sec
+4204,,page-faults,115166894,100.00,36.504,K/sec

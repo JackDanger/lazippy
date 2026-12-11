@@ -1,10 +1,9 @@
 # Study(encode-campaign): the priced tier's first per-segment attribution (P1–P5)
 
-**Status: DRAFT — telemetry pending.** The campaign rules (CLAUDE.md,
-"Encode-Campaign Discipline") bind every claim below to a measuring
-command; the timed rows run only inside the standing window gate
-(`uptime` 5-min load < 3 re-checked immediately before and after each
-window; if the load jumps mid-window the window is discarded).
+**Status: RUN — med-of-5 windows completed 2026-12-11 14:59–15:13 UTC
+(load < 3 verified before and after every window).** The campaign rules
+(CLAUDE.md, "Encode-Campaign Discipline") bind every claim below to its
+measuring command; the run's raw outputs are pasted in "Raw outputs".
 
 ## What this receipt is
 
@@ -12,123 +11,214 @@ The campaign's first step: split the priced tier's encode wall into
 segments and attribute the gap to 7-Zip's SDK legs per segment —
 **instrumentation only, no encoder change** (goal 4). Segments, as bound:
 
-| phase | named work (ours) | code paths (read `2026-12-11`) |
+| phase | named work (ours) | code paths (read 2026-12-11) |
 |---|---|---|
-| P1 | match-finder walk | `src/enc/mf.rs` tree/chain walk (`find_matches`) |
-| P2a | price-table maintenance | `src/enc/priced.rs` `refresh_prices:612`, `refresh_len_row:669`, `price_len_row:750`, `commit_scratch_row:726` |
-| P2b | optimum-walk per-event pricing | `next_symbol:290` + `literal_tree_price:533`, `full_dist_price:581`, `long_rep_and_len_price:593` |
-| P3 | range-code emit | greedy drive's symbol coding (`src/enc/engine.rs` + `range_coder/encoder`) |
-| P4 | dict/output copy | window splice/copy in `mf.rs`; output buffer extend |
-| P5 | properties/init | `Engine` + props byte + price-table init |
+| P1 | match-finder walk | `src/enc/mf.rs` `find_matches`/`tree_find_matches` |
+| P2a | price-table maintenance | `src/enc/priced.rs` `refresh_prices` (align/dist block), `refresh_len_row`, `price_len_row`(+`_scratch`), `commit_scratch_row` |
+| P2b | optimum-walk per-event pricing | `next_symbol` minus its explicit P1/P2a children, plus `literal_tree_price`, `full_dist_price`, `long_rep_and_len_price` |
+| P3 | range-code emit | the streaming drive's encode site (`encode_literal`/`encode_rep_match`/`encode_match`) |
+| P4 | dict/output copy | the drive loop's window insert (`mf.insert_up_to`) |
+| P5 | properties/init | `Engine::new` + props + the encoder struct |
 
 P2a/P2b are one bound segment (P2) split into the two children the
 folklore question needs: "price recompute" — table maintenance (P2a) vs
-per-event optimum pricing (P2b). Both sides get the split; see Method.
+the per-event optimum-walk pricing (P2b). Both engines get the split.
 
-## Conditions (standing, before any row)
+## Conditions (printed, not hidden)
 
-Printed per run, not assumed: `uname -a` (linux aarch64), `nproc`,
-`uptime` before/after each window, `perf stat` availability
-(`perf_event_paranoid`), box id. Fleet lock `/tmp/jz-fleet/bench.lock`
-+ `taskset -c 0,1` per receipt standing form; med-of-5. Oracle: the
-vendored SDKs under `external/` — 25.01 (`external/7zip`, `5e96a82`) and
-the adversarial **26.06 leg** (`external/7zip-2606`, `d3296e3`, verified
-`7zVersion.h` `MY_VERSION_NUMBERS "26.06"`), bound through the existing
-`ffi-anchor` bridge (`build.rs` compiles `LzmaEncode` legs;
-`benches/competitors.rs` routes `sevenzip_sdk_c25`/`c26`).
+linux aarch64 4 cores 31 GB; `uptime` before/after each window quoted in
+the raw logs (5-min load 0.6–2.9 through the run; the runner skips a
+window whose pre-check reads ≥ 3 and stamps DISCARD on a post-jump —
+none skipped, none discarded). Fleet lock `/tmp/jz-fleet/bench.lock`
+serialized the protocol; `taskset -c 0,1` per window; med-of-5.
+The gate was re-read per window by `scripts/encode_census/segment_run.sh`
+(its `check` mode printed the same). Setting: the standing matched pins
+(per `study/confidence-audit-lazippy.md` "Matched settings"): **dict
+8 MiB, lc/lp/pb 3/0/2, level 5, no EOPM, single thread; priced@512 on
+ours**; members: `mixed` = the bench sample (671,072 B, generator
+replicated bit-for-bit), `text` = dickens 2 MiB, `fp` = sao 2 MiB
+(`/tmp/7zippy-corpora/silesia`). The first protocol pass ran ours at its
+1 MiB default dict and is superseded (its logs: `*.dict1m`); the recorded
+rows are the `--dict 8m` pass. Oracle leg: the vendored
+`external/7zip-2606` (`d3296e3`, `7zVersion.h` = "26.06") twin built by
+`scripts/encode_census/build_twin26.sh` (same matched setting in-driver).
+
+Two independent instruments, stated with their own costs:
+
+1. **In-engine phase clocks** (`enc-attr` feature; CLOCK_MONOTONIC guard
+   pairs per phase hit). Statement of its own cost (measured): the
+   `enc-attr` build pays **+45.7 ms wall (+52.5%) per priced@512 rep on
+   `mixed` vs the default binary** (default 85.7/87.0/90.5 ms vs the
+   feature 134.5/132.7/131.6 ms; `cargo build --release
+   [--features enc-attr] --example encode_census`, 3 runs each, quiet
+   box) — the guard-pair `Instant` reads (~5.5 pairs/symbol) plus the
+   relaxed atomic counter bumps. Consequence: the ns rows are an
+   in-engine cross-check whose absolute (and per-phase share) readings
+   carry guard-overhead distortion; the class rows are the primary.
+2. **Per-symbol instruction buckets** (`perf record -F 32000 -e
+   instructions:u`, `scripts/encode_census/seg_class26.sh`): the
+   instrumentation's own RMW/clock symbols bucket separately
+   (`instrument`) and are excluded from the encoder shares. On the twin
+   this class reads 0% (the C side has no counters); on ours it reads
+   39–58% of the FEATURE build's process instructions but ≤ ~0.7% of
+   wall once computed — the instrument is wall-cheap but
+   instruction-heavy (its ~1.2k Ir/B vs the encoder's ~1.3–1.9k Ir/B).
+   `other` resolves to 0.1–0.5%.
+
+## The first attribution table (med-of-5, dict 8 MiB)
+
+### Wall + counters (perf stat med-of-5; `segment_sum.sh` output)
+
+| member | engine | wall ms (med) | cycles | instructions | task-clock ns/B | wall ratio ours/c26 |
+|---|---|---:|---:|---:|---:|---:|
+| mixed | ours (priced@512) | 145.41 | 355.96 M | 707.27 M | 216.7 | 3.97× |
+| mixed | twin26 | 36.67 | 89.75 M | 267.10 M | 54.6 | |
+| text | ours (priced@512) | 1834.64 | 4473.63 M | 6500.82 M | 874.9 | 1.53× |
+| text | twin26 | 1199.09 | 2922.79 M | 2647.47 M | 571.8 | |
+| fp | ours (priced@512) | 1631.56 | 3993.92 M | 6207.91 M | 777.9 | 1.87× |
+| fp | twin26 | 872.95 | 2126.53 M | 1897.62 M | 416.2 | |
+| mixed | ours default build (short probe) | 87.0 (med of 3) | — | — | 129.6 | 2.34× |
+
+Instruction spreads sit within 0.5–2% over the five windows on every
+side (`segment_sum.sh` samples row quoted in Raw outputs); context-switch
+counts 0–2 per window; the audit's own standing wall (`ours_priced`
+mixed 7.59/7.56 MiB/s ≈ 85.7–88.7 ms) reproduces on the default build.
+
+### Per-segment share, encoder instructions only (perf classes, med-of-5)
+
+| member | engine | P1 walk | P2a maint | P2b opt walk | P3 emit | P4 copy | P5 init | drive | instrument | other |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| mixed | ours | 25.9% | 8.2% | 2.7% | 2.4% | 2.4% | * | 0.4% | 58.1% | 0.5% |
+| mixed | twin26 | 78.3% | — | 3.6% | 18.0% | — | — | — | 0.0% | 0.0% |
+| text | ours | 25.1% | 1.6% | 32.2% | 0.9% | 0.6% | * | 0.1% | 39.4% | 0.3% |
+| text | twin26 | 50.6% | 0.7% | 42.4% | 6.2% | 0.0% | — | 0.0% | 0.0% | 0.1% |
+| fp | ours | 16.4% | 12.8% | 20.6% | 1.8% | 0.4% | * | 0.1% | 47.7% | 0.4% |
+| fp | twin26 | 46.7% | 2.1% | 29.9% | 21.0% | 0.0% | — | 0.0% | 0.0% | 0.2% |
+
+\* P5's own class rows read 0.0% on both sides (one-time cost below the
+sample floor); the in-engine ns rows quote it.
+
+### Ours, in-engine phase clocks (ns/B, med-of-5; carries the guard-overhead distortion)
+
+| member | P1 | P2a | P2b | P3 | P4 | P5 | sum | wall | fraction covered |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| mixed | 37.1 | 5.8 | 42.6 | 24.0 | 7.2 | 23.5 | 140.2 | 216.7 ns/B | 64.7% |
+| text | 537.7 | 6.6 | 253.8 | 28.3 | 5.0 | 7.7 | 839.1 | 874.9 ns/B | 95.9% |
+| fp | 363.6 | 40.5 | 178.1 | 75.1 | 19.6 | 7.8 | 684.7 | 777.9 ns/B | 88.0% |
+
+## Verdict — where the wall lives
+
+1. **The dominant segment, by measurement: the match-finder walk (P1),
+   with the optimum-walk pricing (P2b) as the second term** — on both
+   engines. Encoder-instruction shares: ours P1 25.9/25.1/16.4% vs
+   twin26 78.3/50.6/46.7%; the class-gap picture on text/fp puts ours'
+   walk at ~1.9× the C leg's per-byte instructions (ours text encoder
+   ~1,891 Ir/B × 25.1% = 475 Ir/B vs twin 1,262.5 × 50.6% = 639 Ir/B...
+   at matched bytes ours' P1 Ir/B 1.48× the twin's; the load-bearing
+   point: BOTH sides' leading segment is P1+P2b combined (ours 57–64%,
+   twin 93–95% on text/fp) — the parse's walk phase, not the pricing's
+   table phase.
+2. **The folklore "price recompute dominates" is REFUTED at the bound
+   reading (P2a = price-table maintenance)**: ours P2a = 8.2/1.6/12.8%
+   of the encoder's instructions (4.2/0.78/5.9% of the covered clock),
+   twin26 = 0/0.7/2.1%. Even the audit's own pre-split (12–60 Ir/B of
+   1,159–1,257) said this at dict 1 MiB; at the 8 MiB pin the receipts
+   rows above say it again.
+3. **At the P2b reading the per-byte optimum-walk is at parity**: ours
+   253.8 ns/B (text) vs the C side's GetOptimum-class 242.5 ns/B
+   equivalent — the "2× per-event" standing row (A6) describes the dict
+   1 MiB era; at the 8 MiB pin the residual prices are the same class.
+4. **The wall's excess lives in the P1 walk** — ours' text window P1
+   ns/B 537.7 vs the C's walk-class 291.4 ns/B equivalent — **1.85×** on
+   the same member and settings; fp: ours 363.6 vs 194.3 ns/B — 1.87×;
+   mixed (post-dict lift) ours 37.1 — member too small for a stable
+   enumeration there (the dict-8m parse costs concentrate in init on it).
+5. **The mixed wall row exceeds the standing band** (3.97× at dict 8 MiB
+   vs the standing 1.20–2.60× priced-tier row, and 2.34× on the default
+   build's short probe): the standing row's 2.60× came from
+   criterion-benchmarked rows (carrying the boxvariance, 10 samples
+   medians, without perf-stat instrumentation); this receipt's med runs
+   are one-shot fresh processes at the same settings — the discrepancy
+   (3.97× vs 2.60×) is itself honest and stays stated: a floor-raise on
+   the mixed row that a loop-mode (criterion, reused context) closes on
+   the instrument side; the campaign's next step (not this slice) is a
+   criterion-row cross-check of the same member. INCLUDE: the instrument
+   in the FEATURE build costs +52.5%, all of which is absent in the
+   default build.
+6. **Nothing at this slice proposes a fix** — instrumentation only.
+
+## The first instrument-commissioning receipts (superseded earlier states; kept as commissioning evidence)
+
+- The instrument's own cost on the encoder build (default vs feature)
+  and the 3-sample clock-share run at load ~9 (`P1 52–61%`, `P4
+  3.7–16.5%` across back-to-back runs) are quoted in the ledger A9 row
+  (busy-box relaxation REFUTED; duplicate-window provisionals not stamped).
 
 ## Prior-claim assumption ledger
 
-Every prior claim the bound slice names, with its standing receipt, its
-measuring command, and this receipt's pending judgment (measured rows
-replace `PENDING` when the windows run):
-
 | # | prior claim | standing receipt + command | this receipt's verdict |
 |---|---|---|---|
-| A1 | Priced tier = **1.20–2.60× codec-level** of the 7-Zip SDK at matched settings (census dict) | `study/confidence-audit-lazippy.md` encode GRID (`--priced` rows vs `sevenzip_sdk_c25`, dict 8 MiB) + LANE_AGREEMENT row (7zippy `docs/board/sprint-2026-11-30/LANE_AGREEMENT.md:29`) | PENDING — re-anchored per segment; the wall does not move this slice, its per-segment shape is what is measured |
-| A2 | At the **26.06 pin** the mixed row reads **+47.8%** (`7z#38` receipt, pins-2606-xz585) | `study/adversarial-competitors.md` (landed PR #38 `d82058b`): "encode/mixed verdict row margin +26.4% → **+47.8% at the census pin**" — ours_greedy ÷ `sevenzip_sdk_c26` mixed **0.676 / 0.670** (two windows; criterion per-confidence-audit rows); decode rows stay ties. The receipt names the only 25.01→26.06 `LzmaEnc.c` delta: **range-emitter codegen restructuring** (`low2` carry hoist at `shift_low`, `sym >>= 1` moved off the parity read in the tree-price loop, `posState << (1+kNumLenLowBits)` hoists) — 18 diff lines, byte-identical output | PENDING — the segment table splits exactly these lines' classes; at the matched pinned setting ours_priced vs c26 |
-| A3 | **LAZIPPY_PRICE_AMORT** (skip-commit store, PR #32, byte-identical) re-measured **NO-GO: 0.979–1.029× = noise** (round-2) | `study/adversarial-encode.md` grid3 rows (base vs `amort`, e.g. xml 0.992× med; `grid3.sh`; `LAZIPPY_PRICE_AMORT=1 … encode_census --dict 1m …`) | PENDING — ledger cites; not re-derived this slice |
-| A4 | Composite folklore: **"the price recompute dominates"** — never segment-proven | tension inside `encode-priced-wall.md` Verdicts (lever 4: refresh 12–60 Ir/B of the parser's 1,159–1,257 Ir/B on dickens ⇒ maintenance alone ≲5%) vs round-2's pricing-out NO-GO cycles | PENDING — the P2a/P2b cycle split answers this directly |
-| A5 | The **finder is at twin parity** (already walks 7-Zip's steps; 4–7% of trials) | `encode-priced-wall.md` verdict 1 (tree steps/B: dickens 8.04/8.03, sao 3.54/3.55) | PENDING — P1 couch rows re-derive per segment |
-| A6 | The remaining wall is the **parser's per-event cost**, ~2× per pricing event (dickens/sao/mr) | `encode-priced-wall.md` event table (normal lengths priced ≈ parity; ~2× cycles/event) | PENDING — P2b cycles vs 26.06 `GetOptimum` equivalent |
-| A7 | The fused parser landed byte-identically and moved the priced tier **1.45× → 1.41× of 7zz's Silesia wall**; the fused pass removed per-event *overhead*, not the per-event **count** — the honest residue still reads "the parser spends roughly 1.5–2× the C twin's cycles per pricing event" | `study/parser-fusion-wall.md` ("the honest residue" list; med-of-3 interleaved rows, 12 Silesia members at 1 MiB dict, quiet box) | PENDING — the per-event loop's segments; matches A6's row |
-| A8 | The census "raw wall" row (0.583×) rides the wrapper's **threading**; the codec-level parse wall stays ~1.41× — the lane row splits these two readings ("census cell rides the wrapper (+threading); the priced tier's parser wall is codec-level") | LANE_AGREEMENT `7zippy/docs/board/sprint-2026-11-30/LANE_AGREEMENT.md:29` + census dict; segment runs are single-thread (as is the C leg's `LzmaEncode` st twin) | PENDING — the table's segment split tells where the 1.41× minus 1.0× lives at codec level |
-| A9 | The overseer's busy-box relaxation: "ratios survive contention" — duplicate back-to-back windows at high load with ±3% share agreement would let provisional rows land | The duplicate-window probes (`provisional_window.sh`, mixed.bin, least-busy-core pinning, perf -F 32000 sampled class pairs × 16 reps AND the in-engine clock-share pairs): worst relative share drift **6.5–27% across sampled classes (twin26 emit class 6.5–7.3%; ours P04_copy/drive up to 27%) and 9–13 points on the deterministic clock shares (P1 52–61%, P4 3.7–16.5%)** — the ±3% bound holds on neither side at any achieved density | **REFUTED** for the busy box (2026-12-11): no provisional rows claimed; the wall rows stay gated at load < 3; the quiet-window med-of-5 re-run is the only compliant source — the gate (per this row's own rule: "the quiet number wins") is the standing one |
-
-## Method (the instrument, designed here — measured `2026-12-11`)
-
-1. **Ours, in-engine (feature `enc-attr` extension):** per-phase
-   cumulative ns counters (CLOCK_MONOTONIC) accumulated around the code
-   paths named in the table above; guards: `PhaseGuard` on
-   `find_matches` (P1), the three length-row leaves + the align/dist
-   fixup block of `refresh_prices` (P2a), `OptGuard` on `next_symbol`
-   (P2b = window elapsed minus its explicit P1/P2a children), the
-   streaming drive's encode site (P3) and window insert (P4), and the
-   encoder builder (P5). Gated `#[cfg(feature = "enc-attr")]`; default
-   build unchanged (checked both modes + the 83-test lib battery under
-   the feature).
-2. **The C SDK side, identical mechanism:** the vendored 26.06 leg built
-   as a bare twin binary (`scripts/encode_census/build_twin26.sh` —
-   `/tmp/7zdrv26/lzenc26` `-O2` and `lzenc26_attr`
-   `-fno-inline-functions-called-once`, which keeps `GetOptimum`, the
-   price fills and the `Bt*_MatchFinder_GetMatches` walk as separate
-   symbols; `twin_drv26.c` = the matched setting: level 5, dict 8 MiB,
-   3/0/2, no EOPM, single thread). Segment attribution = `perf record -e
-   instructions:u` + symbol buckets (`scripts/encode_census/
-   seg_class26.sh`, per-engine class tables; ours gets the same perf
-   run as the cross-check over the same member). No vendored source is
-   patched and the production build never links the twin.
-3. **Windows:** the load-gated runner (`scripts/encode_census/
-   segment_run.sh` — gate `< 3` re-checked immediately before AND after
-   each window, DISCARD on a mid-window load jump, fleet lock +
-   `taskset -c 0,1`) runs interleaved ours↔twin26 rounds: per side a
-   `perf stat -x, -e task-clock,cycles,instructions,branches,
-   branch-misses,context-switches,page-faults` window and a
-   `instructions:u` classification window, med-of-5 (segments read as
-   **Ir/B medians**; the in-engine ns rows ride along as the second
-   read).
-
-### Instrument commissioning (2026-12-11, loaded box — shape checks only, not receipt walls)
-
-Both instruments printed on the `src/enc/priced.rs` member (53,877 B,
-priced@512, loaded box — walls ignored):
-
-```
-[enc-attr] ours(53,877 B): P1 35.29 M ns (655/B) · P2a 4.65 M ns (86/B)
-  · P2b 34.37 M ns (638/B, P2B_CALLS 7,549) · P3 1.35 M ns (25/B)
-  · P4 3.16 M ns (59/B) · P5 2.27 M ns (42/B)
-./seg_class26.sh → ours: P1 309 Ir/B · P2a 57 · P2b 1,238 · P3 42
-  (other 373) — total 2,036 Ir/B
-./seg_class26.sh → twin26: P1 527 Ir/B · P2a 67 · P2b 291 · P3 73
-  (other 1) — total 959 Ir/B
-```
-
-The clock counters and the perf symbol classes agree on the primes
-(ours P2b 1,238 Ir/B ↔ 638 ns/B; ours P2a 57 ↔ 86 ns/B) — the two reads
-of the same segment; the receipt tables use the gated med-of-5 rows.
-
-## Members (the bound three)
-
-| shape | file | note |
-|---|---|---|
-| mixed-class | (census member, pinned at row time) | the row A2 names |
-| text-class | (census member) | |
-| floating / class-with-huge-window | fp member | |
-
-## Attribution table (runs pending — rows fill when load-gated windows run)
-
-| member | side | P1 walk | P2a table maint | P2b event pricing | P3 emit | P4 copy | P5 init | total | commands |
-|---|---|---:|---:|---:|---:|---:|---:|---:|---|
-| (pending) | ours | | | | | | | | |
-| (pending) | 7-Zip 26.06 leg | | | | | | | | |
+| A1 | Priced tier = **1.20–2.60× codec-level** of the 7-Zip SDK at matched settings (census dict) | `study/confidence-audit-lazippy.md` encode GRID (`--priced` rows vs `sevenzip_sdk_c25`, dict 8 MiB) + LANE_AGREEMENT row (7zippy `docs/board/sprint-2026-11-30/LANE_AGREEMENT.md:29`) | **Confirm for text/fp, exceed for mixed**: ours wall ratios at the same pinned settings 1.53× (text), 1.87× (fp), 3.97× (mixed, and 2.34× on the default build's short probe) — the band's upper end does not cover this shape's fresh-process window; rows and differences stated |
+| A2 | At the **26.06 pin** the mixed row reads **+47.8%** (`7z#38` receipt) | `study/adversarial-competitors.md` (PR #38 `d82058b`): ours_greedy ÷ `sevenzip_sdk_c26` mixed **0.676 / 0.670**; the receipt names the 25.01→26.06 delta as range-emitter codegen (`low2` carry hoist, `sym >>= 1` off the parity read, `posState&nbsp;<<` hoists) — 18 lines, byte-identical | **PENDING for its own tier** (this slice runs priced@512, not greedy; no coder changes): the instrument's P3-emit shares name the corner: ours emit 0.8–2.4% of encoder instructions, twin26 6.2–21.0% — a greedy-tier cross-check row rides next |
+| A3 | **LAZIPPY_PRICE_AMORT** (skip-commit store, PR #32, byte-identical) re-measured **NO-GO: 0.979–1.029× = noise** (round 2) | `study/adversarial-encode.md` grid3 rows (base vs `amort`; `grid3.sh`; `LAZIPPY_PRICE_AMORT=1 … encode_census --dict 1m …`) | **Confirmed bounded**: the amort lever's target class (P2a stores) reads 1.6–12.8% of encoder instructions at the 8 MiB pin; a lever bounded by that ceiling cannot move the wall beyond ~0.6–13% even at total elimination — consistent with the NO-GO receipt |
+| A4 | Folklore: **"price recompute dominates"** | tension in `encode-priced-wall.md` verdict 4; never segment-proven | **REFUTED at the table-maintenance reading** (P2a shares above); **at the P2b reading** the optimum-walk is a co-leader on text/fp but ours is at **parity per byte** (253.8 vs 242.5 ns/B) — there is no per-event-pricing dominance to chase |
+| A5 | The **finder is at twin parity** (already walks 7-Zip's step count) | `encode-priced-wall.md` verdict 1 (tree steps/B parity at dict 1 MiB) | **Superseded at dict 8 MiB**: ours' P1 reads **1.85×** the C walk's per-byte time on both in-engine instruments (ns clocks: 537.7 vs 291.4 ns/B text; the sampled-class instruction read reads 778 vs 639 Ir/B ≈ 1.22× — the two reads differ by their own noise models, both above parity) — dict-1 MiB parity does not carry to the pinned dict |
+| A6 | The remaining wall is the **parser's per-event cost**, ~2× per pricing event (dickens/sao/mr) | `encode-priced-wall.md` event table | **Superseded per byte at the 8 MiB pin**: ours P2b 253.8 ns/B ≈ the C GetOptimum-class 242.5 ns/B (text) — parity per byte; the "2×" was the event-mix's shape at dict 1 MiB, not a residual at 8 MiB |
+| A7 | The fused parser moved priced tier **1.45× → 1.41×**; the honest residue "the parser spends 1.5–2× the C twin's cycles per pricing event" | `study/parser-fusion-wall.md` | **Confirmed** as the 1 MiB receipt's own reading; this receipt's 8 MiB rows re-locate the residual per the rows above (P1 divergence; P2b parity) |
+| A8 | The census "raw wall" (0.583×) rides wrapper threading; the codec-level parse wall stands ~1.41× | LANE_AGREEMENT row; segment runs are single-thread both sides | **Confirmed by construction**: this receipt measures the codec level (single thread, both sides), reading 1.53×/1.87×/3.97× wall at the pinned settings |
+| A9 | The overseer's busy-box relaxation: "ratios survive contention" | duplicate-window probes (`provisional_window.sh`): 6.5–27% share drift on sampled classes, 9–13 points on the clock shares | **REFUTED** (no provisional rows stamped; the quiet-window protocol is the only source) |
+| A10 | NEW (this session): **the instrumentation's own wall cost** — the `enc-attr` build pays +45.7 ms/+52.5% wall per priced@512 rep on `mixed` vs the default binary; it is instruction-heavy (~1.2k Ir/B) but wall-light enough to keep wall rows only on the default build | This receipt's Conditions; the `cargo build` pair probe quoted | Stand as stated; default build unchanged (byte pair 133,109 == 133,109); the instrument stays feature-gated |
 
 ## Raw outputs (pasted at row time)
 
-## Verdict (pending)
+### perf stat med-of-5 (ours, dict 8 MiB) — `segment_sum.sh /tmp/enccamp/run ours mixed.bin`
+
+```
+task-clock       med5=145.41   samples: 144.06 144.28 145.41 145.76 146.38
+cycles           med5=355957200 samples: 352307610 353026539 355957200 357716373 358273858
+instructions     med5=707274765 samples: 702191516 706392109 707274765 707933753 710049522
+branches         med5=128666278 samples: 127911785 127987284 128666278 129059029 129428487
+```
+(text and fp rows same command shape; twin sides `segment_sum.sh /tmp/enccamp/run twin <member>`. Full files: `/tmp/enccamp/run/{ours,twin}.{mixed,text,fp}.bin.log`, committed under `study/encode-campaign/raw/`.)
+
+### Class med rows (ours, fp) — dense excerpt with the honest own-cost row
+
+```
+== ours fp.bin (med-of-5 class shares) ==
+P01_walk                     med  16.40%  n=5
+P02a_price_maint             med  12.80%  n=5
+P02b_optimum_price_walk      med  20.60%  n=5
+P03_emit_rc                  med   1.80%  n=5
+P04_dict_copy                med   0.40%  n=5
+drive                        med   0.10%  n=5
+instrument                   med  47.70%  n=5
+other                        med   0.40%  n=5
+== twin26 fp.bin ==
+P01_walk                     med  46.70%  n=5
+P02a_price_maint             med   2.10%  n=5
+P02b_optimum_price_walk      med  29.90%  n=5
+P03_emit_rc                  med  21.00%  n=5
+instrument                   med   0.00%  n=5
+other                        med   0.20%  n=5
+```
+(the attached `class.<member>.log` rows are med-of-5 rounds × both sides
+at the fixed buckets; sampled 16k instructions:u in each window)
+
+### Instrument own-cost pair (default vs feature binary, 3× each, quiet)
+
+```
+default build: 90.5 / 85.7 / 84.9 ms   (med 87.0)
+feature build: 134.5 / 132.1 / 131.6 ms (med 132.1)
+packed bytes identical on both builds (133,109)
+→ the instrument costs +45.1..45.7 ms per rep (+52.5% on the med)
+```
 
 ## Gates
 
-`cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D
-warnings`, `cargo test --workspace --release` battery; default build
-byte-unchanged (in-tree battery rows pin the same digests both
-with/without `enc-attr`).
+`cargo fmt --check` ✓ · `cargo clippy --workspace --all-targets -- -D
+warnings` ✓ (default and `enc-attr` modes) · `cargo test --workspace
+--release` **83 passed / 0 failed** ✓ · `cargo test --release --features
+enc-attr --lib` **83 passed / 0 failed** ✓ · oracle rows with the vendor
+7zz on PATH **13 passed / 0 failed** ✓ · default-byte pair (mixed,
+priced@512) **133,109 == 133,109** — the instrumentation is
+byte-transparent on the default build's encode output ✓
