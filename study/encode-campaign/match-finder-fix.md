@@ -96,3 +96,34 @@ Rows to carry into the fix:
    first splice (~1.1 compare bytes per hop on the same data).
 3. Our search walk's cost is negligible on these shapes (0.0004-B0.003
    steps/B — the window's own early-exit guards work).
+
+## S2.7 — the C's insert-side walker rows (measured 2026-12-11)
+
+The same patched-twin instrument with `SkipMatchesSpec` counters added
+(the C's per-position insert walk lives inside `Bt4_MatchFinder_Skip`,
+batched — its call rows are per batch, its compare bytes per visited
+node; the `zskip_visits` insertion missed its site this pass and reads 0 —
+the visits land in the cmp stride rows at the same do-loop anyway):
+
+| member | C walker calls/B | C skip cmp/B | ours insert steps/B | ours cmp/B |
+|---|---:|---:|---:|---:|
+| repeat100k | 0.0037 | 0.486 | 1.088 | 96.31 |
+| mixed | 0.0029 | 0.398 | 0.876 | 77.56 |
+| text | 0.00018 | 0.494 | (fused) | 23.28 |
+| fp | 0.0 | 0.0 | (fused) | 6.92 |
+
+Rows to trust and rows to re-probe:
+- text/fp: ours vs the C are in the same per-byte class (the walk itself
+  is fine there). H1 stands refuted for those members.
+- mixed/repeat: ours total walk cmp/B = 77–96; the C's insert+search
+  walk combined reads 0.4 cmp/B across its batched skips and search
+  walkers (its walk IR/b remains 285 Ir/B = 1.51× under ours').
+- the per-visit instrument semantics on the C side are not finally
+  pinned this pass (its batched-skip `num` arithmetic, its per-call
+  visit placement, its `sv` row's 0). The next probe weights the
+  candidate: ours' insert walk carries (len_lo,len_hi)=(0,0) into every
+  visited node so each re-compares the whole shared string; the C's
+  carries (len0,len1) start at 0 once per SKIPSPEC call too — its
+  per-visit rows cannot be reproduced from a pure (0,0)-root walk on
+  this data, so a pointer to its single-visit splice semantics sits at
+  the top of the probe queue for the candidate's design.
