@@ -745,6 +745,8 @@ impl TreeWalk<'_> {
             crate::enc::attr::bump(&crate::enc::attr::FM_STEPS, 1);
             if byte(other, len) == byte(cur, len) {
                 len += 1;
+                #[cfg(feature = "enc-attr")]
+                let start_len = len - 1;
                 // Extend eight bytes at a time while a full word fits under
                 // the limit, then bytewise.
                 while len + 8 <= len_limit {
@@ -770,6 +772,11 @@ impl TreeWalk<'_> {
                         o.push(len, (pos - c - 1) as u32);
                     }
                 }
+                #[cfg(feature = "enc-attr")]
+                crate::enc::attr::bump(
+                    &crate::enc::attr::COMPARE_BYTES,
+                    len as u64 - start_len as u64,
+                );
                 if len >= len_limit {
                     set(lo_link, child_lo);
                     set(hi_link, child_hi);
