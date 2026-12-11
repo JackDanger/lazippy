@@ -12,7 +12,7 @@ label=$1; f=$2; engine=$3; shift 3
 [ "$1" = "--" ] && shift
 member_bytes=$(stat -c%s "$f")
 tot=$(perf stat -x, -e instructions:u "$@" 2>&1 >/dev/null | grep instructions | cut -d, -f1)
-perf record -q -e instructions:u -o /tmp/seg.data "$@" >/dev/null 2>&1
+perf record -q -F 32000 -e instructions:u -o /tmp/seg.data "$@" >/dev/null 2>&1
 perf report -i /tmp/seg.data --no-children --stdio --sort sym 2>/dev/null | grep -E "^ +[0-9]" | awk -v tot=$tot -v label="$label" \
   -v engine="$engine" -v n=$member_bytes '
 { p=$1; sub("%","",p); s=$0;
@@ -29,11 +29,11 @@ perf report -i /tmp/seg.data --no-children --stdio --sort sym 2>/dev/null | grep
   } else if (engine == "ours") {
     if (s ~ /find_matches|tree_find_matches|TreeWalk|Bt/) c="P01_walk";
     else if (s ~ /price_len_row|price_len_row_scratch|commit_scratch_row|refresh_prices|refresh_len_row/) c="P02a_price_maint";
-    else if (s ~ /next_symbol|dist_price|full_dist|literal_tree|long_rep|Optimum/) c="P02b_optimum_price_walk";
-    else if (s ~ /encode_literal|encode_rep_match|encode_match|RangeEncoder|ShiftLow|RcTree|put_bit|code_symbol/) c="P03_emit_rc";
-    else if (s ~ /insert_up_to|splice|memcpy|memmov/) c="P04_dict_copy";
+    else if (s ~ /next_symbol|dist_price|full_dist|literal_tree|long_rep|Optimum|rep_len_capped|best_rep_at|greedy/) c="P02b_optimum_price_walk";
+    else if (s ~ /range_coder|put_bit|put_direct|put_revers|encode_literal|encode_rep_match|encode_match|RangeEncoder|ShiftLow|RcTree|Engine/) c="P03_emit_rc";
+    else if (s ~ /insert_up_to|trim|splice|memcpy|memmov/) c="P04_dict_copy";
     else if (s ~ /Encoder::new|MatchFinder::new|RangeEncoder::new|props/) c="P05_props_init";
-    else if (s ~ /Streaming|push\(|_drive|flush/) c="drive";
+    else if (s ~ /Streaming|push\(|_drive|flush|encode_census|main/) c="drive";
   }
   a[c]+=p }
 END { for (c in a) printf "%s\t%s\t%s\t%.1f%%\t%.0f Ir/B\n", label, engine, c, a[c], a[c]/100*tot/n;
