@@ -181,6 +181,8 @@ impl StreamingLzmaEncoder {
         nice_len: usize,
         depth: usize,
     ) -> LazippyResult<Self> {
+        #[cfg(feature = "enc-attr")]
+        let _init_guard = crate::enc::attr::PhaseGuard::start(&crate::enc::attr::P5_INIT_NS);
         let engine = Engine::new(lc, lp, pb)?;
         if dict_size < 4096 {
             return Err(LazippyError::invalid_header(format!(
@@ -393,7 +395,12 @@ impl StreamingLzmaEncoder {
             }
 
             let pos = self.encode_pos();
-            self.mf.insert_up_to(pos);
+            {
+                #[cfg(feature = "enc-attr")]
+                let _copy_guard =
+                    crate::enc::attr::PhaseGuard::start(&crate::enc::attr::P4_COPY_NS);
+                self.mf.insert_up_to(pos);
+            }
 
             // Decide this position's symbol through the tier in charge.
             let decision = match &mut self.tier {
@@ -432,6 +439,8 @@ impl StreamingLzmaEncoder {
             // The shared encode site. The literal's context bytes are pure
             // window reads (the same values either tier settled on).
             let pos_state = self.engine.pos_state();
+            #[cfg(feature = "enc-attr")]
+            let _emit_guard = crate::enc::attr::PhaseGuard::start(&crate::enc::attr::P3_EMIT_NS);
             match decision {
                 Decision::Literal => {
                     let rep0 = self.engine.reps()[0] as usize;
