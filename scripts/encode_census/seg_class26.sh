@@ -17,7 +17,8 @@ perf report -i /tmp/seg.data --no-children --stdio --sort sym 2>/dev/null | grep
   -v engine="$engine" -v n=$member_bytes '
 { p=$1; sub("%","",p); s=$0;
   c="other";
-  if (engine == "twin26") {
+  if (s ~ /__aarch64_ldadd8|clock_gettime|gettime|0x[0-9a-f]+$/) c="instrument";
+  else if (engine == "twin26") {
     if (s ~ /MatchFinder|Bt[2-5]_|Hc[2-5]_|GetMatchesSpec|SkipMatchesSpec|ReadMatchDistances|LzFind/) c="P01_walk";
     else if (s ~ /FillDistancesPrices|FillAlignPrices/) c="P02a_price_maint";
     else if (s ~ /GetOptimum|LitEnc_GetPrice|LitEnc_Matched_GetPrice|GetPrice_|PriceTable|LenPriceEnc/) c="P02b_optimum_price_walk";
@@ -27,7 +28,7 @@ perf report -i /tmp/seg.data --no-children --stdio --sort sym 2>/dev/null | grep
     else if (s ~ /Backward/) c="P03_emit_rc";
     else if (s ~ /LzmaEnc_Compress|LzmaEnc_Encode2|LzmaEncode|main/) c="drive";
   } else if (engine == "ours") {
-    if (s ~ /find_matches|tree_find_matches|TreeWalk|Bt/) c="P01_walk";
+    if (s ~ /find_matches|tree_find_matches|tree_walk|TreeWalk|Bt/) c="P01_walk";
     else if (s ~ /price_len_row|price_len_row_scratch|commit_scratch_row|refresh_prices|refresh_len_row/) c="P02a_price_maint";
     else if (s ~ /next_symbol|dist_price|full_dist|literal_tree|long_rep|Optimum|rep_len_capped|best_rep_at|greedy/) c="P02b_optimum_price_walk";
     else if (s ~ /range_coder|put_bit|put_direct|put_revers|encode_literal|encode_rep_match|encode_match|RangeEncoder|ShiftLow|RcTree|Engine/) c="P03_emit_rc";

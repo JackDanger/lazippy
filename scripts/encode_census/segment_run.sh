@@ -22,11 +22,11 @@ set -u
 GATE=${CAMPAIGN_LOAD_GATE:-3}
 LOCK=/tmp/jz-fleet/bench.lock
 PINS=${CAMPAIGN_PINS:-0,1}
-ROUNDS=${2:-5}
+ROUNDS=${3:-5}
 OUT=${OUTDIR:-/tmp/enccamp/run}
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
-MEMBER=$(realpath "${1:-}" 2>/dev/null || true)
+MEMBER=$(realpath "${2:-}" 2>/dev/null || true)
 perf_events() { echo "task-clock,cycles,instructions,branches,branch-misses,context-switches,page-faults"; }
 load5() { awk '{print int($3)}' /proc/loadavg; }
 gate() {
@@ -56,7 +56,7 @@ our_window() {
         echo "# cmd: perf stat -x, -e $(perf_events) -- taskset -c $PINS" \
             "encode_census --priced 512 --reps 1 $MEMBER"
         perf stat -x, -e "$(perf_events)" -- taskset -c "$PINS" \
-            "$ROOT/target/release/examples/encode_census" --priced 512 --reps 1 "$MEMBER" 2>&1
+            "$ROOT/target/release/examples/encode_census" --priced 512 --dict 8m --reps 1 "$MEMBER" 2>&1
         echo "# window end: $(post_check "$tag")"
     } >> "$OUT/ours.$(basename "$MEMBER").log"
 }
@@ -88,7 +88,7 @@ run_rounds() {
         our_window "r${r}-ours"
         twin_window "r${r}-twin"
         class_window "r${r}-ours-class" ours \
-            target/release/examples/encode_census --priced 512 --reps 1 "$MEMBER"
+            target/release/examples/encode_census --priced 512 --dict 8m --reps 1 "$MEMBER"
         class_window "r${r}-twin-class" twin26 \
             /tmp/7zdrv26/lzenc26_attr "$MEMBER"
         printf '=== round %s done ===\n' "$r"
