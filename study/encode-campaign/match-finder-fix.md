@@ -149,3 +149,66 @@ The C's own (0,0)-root carry cannot produce a 0.45-byte/hop row on this
 data by its compare code alone, so the probe queue's next item is the
 C's stop semantics in its compare's own flow — and ours' own fix
 candidate rides its OWN rows: carried-prefix compare in the insert walk.
+
+
+---
+
+## S3 — the candidate verdict (measured; no code change to the walker)
+
+The fix slice's own failure count, all measured:
+
+| # | hypothesis | verdict |
+|---|---|---|
+| H1 | ours visits more candidates/B | **REFUTED** — ours 1.088 vs the C's 1.087 hops/B on repeat100k (dead even); 0.876 vs 0.875 on mixed |
+| H2 | ours compares more per visited hop | **REFUTED after the instrument's own second placement bug** — ours 88.5 cmp/visit vs the C's **90.0** (its splice strides only counted once both exits carried the counter; the first C row of 0.45 was the cavern) |
+| H2-wide | text/fp per-byte walk shares differ cross-engine | **at or ours-under** (the corrected apples-to-apples rows) |
+| H3 | the landed 1.85×/B ns row is the instrument's own cost | **CONFIRMED** (the guards + RMW inside P1's own span; the default-binary corrected rows stand in S1) |
+| H4 | the P2a maintenance dominates ours at the 8 MiB pin on mixed/fp | **CONFIRMED as the remaining territory** (ours 14.9%/20.3% of the encoder's instructions vs the twin's ~0.7–2.1%; the C's own amortized fills ride its `matchPriceCount` cadence) |
+| H5 | the mixed member's wall row carries the init/amortization cost on a 671 KB member | **CONFIRMED** (ours' P5 init reads 23.5 ns/B per the landed rows — a one-time cost amortized over the small member; the C's own init rides its prealloc'd tables) |
+
+**The walker is measured at parity with the matched-budget C leg** (its
+own hop counts byte-identical, its per-hop compare stride at-or-under),
+and the landed receipt's own P1-first reading came from its own
+instrument's two artifacts: (a) the feature build's +52.5% own wall cost
+inside the P1 clock rows, (b) the bucket-boundary asymmetry that put the
+C's insert path inside its P01 share.
+
+## S4 — the AFTER rows and the honest remaining segment
+
+No mf.rs walker change this slice: the correct fix at the measured rows
+would be a rewrite of a segment that is **not behind the wall** — the
+goal's own rule ("no blind rewrites; every change cites its measured
+row") forbids it. Deliverable of this slice:
+
+- the walk is at parity per the rows above (the P1 debt closed to
+  measure; the residual stated honestly: no fixable residual inside P1),
+- the post-fix named dominant segment(s): **ours' price-table
+  maintenance (P2a: 14.9% mixed / 20.3% fp of the encoder's instructions
+  at dict 8 MiB vs the C's ~2%)** and the **mixed member's init
+  amortization row (P5: 23.5 ns/B on a 671 KB member)** — the campaign's
+  next-slice targets (the ledger rows H4/H5 name the probes to run
+  first: `LEN_REFRESH_CALLS`/refresh-cadence rows at the pinned dict and
+  the twin's `FillDistancesPrices` cadence through `matchPriceCount ≥ 64`).
+
+## Byte gates (this branch's own runs)
+
+- `cargo fmt --check` ✓ · `cargo clippy --workspace --all-targets -- -D
+  warnings` ✓ (default + `enc-attr`) ✓
+- `cargo test --workspace --release`: **83 passed / 0 failed** ✓
+- the vendor-7zz oracle rows: pass (5+13/0 across the runs) ✓
+- the default-build byte-pin row: `mixed` at the pinned settings =
+  **133,109 == 133,109** ✓ (the default build never gained any
+  instrumentation; the raw H1 probe edits live `#[cfg(feature =
+  "enc-attr")]` only)
+
+## Reproduce (the commands this receipt names)
+
+```
+git -C /home/termag/termag/projects/lazippy-enc-camp verify HEAD            # f1da0d0 base
+cargo build --release --features enc-attr --example encode_census
+./scripts/encode_census/segment_run.sh run /tmp/enccamp/members/mixed.bin 5  # the gated windows
+./scripts/encode_census/seg_class_med.py /tmp/enccamp/mf-fix mixed.bin       # med-of-5 shares
+python3 - <<patch: /tmp copies of external/7zip-2606/C/LzFind.c             # the zbt/zskip counters
+/tmp/7zdrv26/lzenc26_steps /tmp/enccamp/members/{repeat100k,mixed,text,fp}.bin
+```
+(None of the /tmp patched copies or binaries are vendored.)
