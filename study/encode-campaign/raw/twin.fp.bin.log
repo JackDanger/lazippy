@@ -1,50 +1,50 @@
 # cmd: perf stat -x, -e task-clock,cycles,instructions,branches,branch-misses,context-switches,page-faults -- taskset -c 0,1 lzenc26 /tmp/enccamp/members/fp.bin
-/tmp/enccamp/members/fp.bin	2097152	1279053	861.1	0
-864.07,msec,task-clock,864073388,100.00,0.999,CPUs utilized
-2105028182,,cycles,648331455,75.00,2.436,GHz
-1896900503,,instructions,647906524,74.00,0.90,insn per cycle
-254466679,,branches,648112536,75.00,294.497,M/sec
-23144273,,branch-misses,432127716,50.00,9.10,of all branches
-2,,context-switches,864073388,100.00,2.315,/sec
-6173,,page-faults,864073388,100.00,7.144,K/sec
-# window end: OK r1-twin: post load 1 < 3 (2026-12-11T15:25:38+00:00)
+/tmp/enccamp/members/fp.bin	2097152	1279053	853.3	0
+856.05,msec,task-clock,856047874,100.00,0.999,CPUs utilized
+2085464492,,cycles,641825709,74.00,2.436,GHz
+1909035863,,instructions,641984075,74.00,0.92,insn per cycle
+255416519,,branches,642403388,75.00,298.367,M/sec
+22875109,,branch-misses,427708285,49.00,8.96,of all branches
+10,,context-switches,856047874,100.00,11.682,/sec
+6173,,page-faults,856047874,100.00,7.211,K/sec
+# window end: OK r1-twin: post load 1 < 3 (2026-12-11T15:32:45+00:00)
 # cmd: perf stat -x, -e task-clock,cycles,instructions,branches,branch-misses,context-switches,page-faults -- taskset -c 0,1 lzenc26 /tmp/enccamp/members/fp.bin
-/tmp/enccamp/members/fp.bin	2097152	1279053	837.9	0
-840.98,msec,task-clock,840977327,100.00,0.999,CPUs utilized
-2051757079,,cycles,630335643,74.00,2.440,GHz
-1897638852,,instructions,630779909,75.00,0.92,insn per cycle
-254682739,,branches,631015696,75.00,302.841,M/sec
-23175032,,branch-misses,420159049,49.00,9.10,of all branches
-8,,context-switches,840977327,100.00,9.513,/sec
-6172,,page-faults,840977327,100.00,7.339,K/sec
-# window end: OK r2-twin: post load 1 < 3 (2026-12-11T15:25:43+00:00)
+/tmp/enccamp/members/fp.bin	2097152	1279053	809.5	0
+812.45,msec,task-clock,812448524,100.00,0.999,CPUs utilized
+1992268538,,cycles,609536779,75.00,2.452,GHz
+1896116168,,instructions,609502222,75.00,0.95,insn per cycle
+254568011,,branches,609527187,75.00,313.334,M/sec
+22911019,,branch-misses,405867639,49.00,9.00,of all branches
+8,,context-switches,812448524,100.00,9.847,/sec
+6173,,page-faults,812448524,100.00,7.598,K/sec
+# window end: OK r2-twin: post load 1 < 3 (2026-12-11T15:32:51+00:00)
 # cmd: perf stat -x, -e task-clock,cycles,instructions,branches,branch-misses,context-switches,page-faults -- taskset -c 0,1 lzenc26 /tmp/enccamp/members/fp.bin
-/tmp/enccamp/members/fp.bin	2097152	1279053	840.5	0
-843.73,msec,task-clock,843728760,100.00,0.999,CPUs utilized
-2056125525,,cycles,632985305,75.00,2.437,GHz
-1895629183,,instructions,632622736,74.00,0.92,insn per cycle
-256226816,,branches,632721760,74.00,303.684,M/sec
-22773819,,branch-misses,422113024,50.00,8.89,of all branches
-12,,context-switches,843728760,100.00,14.223,/sec
-6174,,page-faults,843728760,100.00,7.318,K/sec
-# window end: OK r3-twin: post load 1 < 3 (2026-12-11T15:25:48+00:00)
+/tmp/enccamp/members/fp.bin	2097152	1279053	825.9	0
+828.96,msec,task-clock,828956013,100.00,0.999,CPUs utilized
+2032780434,,cycles,621255319,74.00,2.452,GHz
+1899596488,,instructions,622014621,75.00,0.93,insn per cycle
+254409791,,branches,621975573,75.00,306.904,M/sec
+23099544,,branch-misses,413921832,49.00,9.08,of all branches
+5,,context-switches,828956013,100.00,6.032,/sec
+6174,,page-faults,828956013,100.00,7.448,K/sec
+# window end: OK r3-twin: post load 1 < 3 (2026-12-11T15:32:57+00:00)
 # cmd: perf stat -x, -e task-clock,cycles,instructions,branches,branch-misses,context-switches,page-faults -- taskset -c 0,1 lzenc26 /tmp/enccamp/members/fp.bin
-/tmp/enccamp/members/fp.bin	2097152	1279053	836.0	0
-839.06,msec,task-clock,839064052,100.00,0.999,CPUs utilized
-2046407464,,cycles,629195617,74.00,2.439,GHz
-1907362851,,instructions,628874136,74.00,0.93,insn per cycle
-255353152,,branches,629840080,75.00,304.331,M/sec
-22898968,,branch-misses,419413888,49.00,8.97,of all branches
-7,,context-switches,839064052,100.00,8.343,/sec
-6173,,page-faults,839064052,100.00,7.357,K/sec
-# window end: OK r4-twin: post load 1 < 3 (2026-12-11T15:25:53+00:00)
+/tmp/enccamp/members/fp.bin	2097152	1279053	831.0	0
+833.94,msec,task-clock,833937386,100.00,0.999,CPUs utilized
+2035025286,,cycles,625305271,74.00,2.440,GHz
+1897880391,,instructions,625298918,74.00,0.93,insn per cycle
+256582879,,branches,625919993,75.00,307.676,M/sec
+22803986,,branch-misses,416655861,49.00,8.89,of all branches
+5,,context-switches,833937386,100.00,5.996,/sec
+6172,,page-faults,833937386,100.00,7.401,K/sec
+# window end: OK r4-twin: post load 1 < 3 (2026-12-11T15:33:03+00:00)
 # cmd: perf stat -x, -e task-clock,cycles,instructions,branches,branch-misses,context-switches,page-faults -- taskset -c 0,1 lzenc26 /tmp/enccamp/members/fp.bin
-/tmp/enccamp/members/fp.bin	2097152	1279053	827.4	0
-830.30,msec,task-clock,830296755,100.00,0.999,CPUs utilized
-2025046837,,cycles,622451223,74.00,2.439,GHz
-1894741573,,instructions,622185031,74.00,0.94,insn per cycle
-256637628,,branches,622980437,75.00,309.091,M/sec
-22885862,,branch-misses,415428042,50.00,8.92,of all branches
-8,,context-switches,830296755,100.00,9.635,/sec
-6173,,page-faults,830296755,100.00,7.435,K/sec
-# window end: OK r5-twin: post load 1 < 3 (2026-12-11T15:25:58+00:00)
+/tmp/enccamp/members/fp.bin	2097152	1279053	851.5	0
+854.73,msec,task-clock,854727896,100.00,0.999,CPUs utilized
+2093182039,,cycles,640876328,74.00,2.449,GHz
+1894589566,,instructions,640742672,74.00,0.91,insn per cycle
+254825834,,branches,641204755,75.00,298.137,M/sec
+23077161,,branch-misses,427508365,50.00,9.06,of all branches
+7,,context-switches,854727896,100.00,8.190,/sec
+6172,,page-faults,854727896,100.00,7.221,K/sec
+# window end: OK r5-twin: post load 1 < 3 (2026-12-11T15:33:09+00:00)
