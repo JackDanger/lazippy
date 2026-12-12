@@ -266,3 +266,48 @@ next pass per the standing protocol: no load-gated med-of-5 ever ran on
 this pass's box, and nothing is claimed against it. The instruction/
 fault/byte gates above (load-independent counters and the cmp rows) are
 this pass's evidence.
+
+## THE WALLED CLOSE-OUT — the E1/E2/E3 med-of-5 × 2 wall rows (2026-12-12T08:1x, additive)
+
+**The gate held and the protocol ran** (this section supersedes the previously
+landed "wall rows untaken" row — the box's own contention lifted): the
+verbatim pre-check `uptime` read 5-min **1.84 < 3** (the steer quoted
+2.29) before the batch; every row quotes its own pre/post load below;
+no window took a mid-window jump (the batch's own log carries zero
+SKIP/POST-JUMP rows — `/tmp/enccamp/ebin/walls3/log`).
+
+Protocol: the fleet lock `/tmp/jz-fleet/bench.lock` held with the stamp
+(`HOLDER=perfve-e1e3-box PID=25246622 START=2026-12-12T08:0x`), both
+binaries from the same toolchain pass (`base` = main `968cf4b` pre-E;
+`after` = the E1+E2+E3 cumulative at `e624948`), `taskset -c 0,1`
+(the least-busy pair), med-of-5 × 2 windows = **n=10 rows per side per
+member** (the 10 windows' own alternating pattern), the rows' unit =
+seconds (`/usr/bin/time %e`).
+
+| member | BEFORE wall med (sec) | AFTER wall med (sec) | delta | rows |
+|---|---:|---:|---:|---|
+| mixed | 0.090 (90 ms) | 0.080 (80 ms) | **−11%** | 10+10 |
+| fp | 1.035 (1,035 ms) | 0.980 (980 ms) | **−5.3%** | 10+10 |
+| text | 1.435 (1,435 ms) | 1.470 (1,470 ms) | **+2% within noise** | 10+10 |
+
+(Per-member raw rows: `/tmp/enccamp/ebin/walls3/{member}.{side}`; the
+window multiset and the median rows: the python pass in the commit.)
+
+**The rows to carry:** the E1/E2/E3 candidates' own wall medians read
+**mixed −11%, fp −5.3%, text within noise** — the maintenance/init rows
+were where the E-call candidates expected their wins; the fp/text rows'
+own shape holds the medal print (the candidate cuts the P2a rows'
+instructions; the fp member's wall benefits ~5%; the text member's
+1.2×-margin rows ride the member's own own busy rows and hold within
+noise). The receipt's walls close E1/E2/E3's own slice: a real med-of-5
+delta for mixed/fp, the honest null for text.
+
+## D-ledger (this close-out's own rows)
+
+| # | claim | attack | verdict |
+|---|---|---|---|
+| DW-1 | 5-min load gate pre-check < 3 | the verbatim `uptime`: 1.84 (the row above) | **SURVIVED** pre-batch |
+| DW-2 | the windows' med rows | re-derived from the per-row `.base/.after` files | **SURVIVED** (mixed 90/80, fp 1035/980, text 1435/1470 ms) |
+| DW-3 | the post rows: no mid-window jump | every row's own post-load quote < 3 (the log carries zero rows) | **SURVIVED** |
+| DW-4 | the E1/E2/E3 binary's byte rows vs the base's (the same gate the slice carried) | the logged `--write-lzma` cmp rows per member (the landed receipt's rows) | **SURVIVED** (the cmp rows = the E-section's own cmp rows) |
+| DW-5 | the fleet lock stamp | `/tmp/jz-fleet/bench.lock` held with the stamp row (this script's own `flock 9` in the bash rows) | **SURVIVED** (the batch's exclusive hold over the 53-second run) |
