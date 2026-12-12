@@ -270,6 +270,7 @@ impl<'a> RangeDecoder<'a> {
     ) -> u32 {
         let mut range = self.range;
         let mut code = self.code;
+        let mut over_read = self.over_read;
         let mut pos = self.pos;
         let bytes = self.bytes;
         let mut sym = sym;
@@ -278,6 +279,9 @@ impl<'a> RangeDecoder<'a> {
         while i < 8 {
             if range < TOP_VALUE {
                 let b = bytes.get(pos).copied().unwrap_or(0);
+                if pos >= bytes.len() {
+                    over_read = true;
+                }
                 pos += 1;
                 code = (code << 8) | b as u32;
                 range <<= 8;
@@ -303,6 +307,9 @@ impl<'a> RangeDecoder<'a> {
         self.range = range;
         self.code = code;
         self.pos = pos;
+        if over_read {
+            self.over_read = true;
+        }
         sym as u32
     }
 
@@ -330,6 +337,7 @@ impl<'a> RangeDecoder<'a> {
     ) -> u32 {
         let mut range = self.range;
         let mut code = self.code;
+        let mut over_read = self.over_read;
         let mut pos = self.pos;
         let bytes = self.bytes;
         // Level `j`'s match bit sits at bit 8 of `mb`.
@@ -341,6 +349,9 @@ impl<'a> RangeDecoder<'a> {
         while level < 8 {
             if range < TOP_VALUE {
                 let b = bytes.get(pos).copied().unwrap_or(0);
+                if pos >= bytes.len() {
+                    over_read = true;
+                }
                 pos += 1;
                 code = (code << 8) | b as u32;
                 range <<= 8;
@@ -368,6 +379,9 @@ impl<'a> RangeDecoder<'a> {
                 self.range = range;
                 self.code = code;
                 self.pos = pos;
+                if over_read {
+                    self.over_read = true;
+                }
                 return self.literal_fanout_tail::<false>(row, sym, p_split, level) - 0x100;
             }
             p = p_agree;
@@ -376,6 +390,9 @@ impl<'a> RangeDecoder<'a> {
         self.range = range;
         self.code = code;
         self.pos = pos;
+        if over_read {
+            self.over_read = true;
+        }
         sym as u32 - 0x100
     }
 
@@ -394,6 +411,7 @@ impl<'a> RangeDecoder<'a> {
     ) -> u32 {
         let mut range = self.range;
         let mut code = self.code;
+        let mut over_read = self.over_read;
         let mut pos = self.pos;
         let bytes = self.bytes;
         let mut sym: usize = 1;
@@ -403,6 +421,9 @@ impl<'a> RangeDecoder<'a> {
         while (1usize << i) < N {
             if range < TOP_VALUE {
                 let b = bytes.get(pos).copied().unwrap_or(0);
+                if pos >= bytes.len() {
+                    over_read = true;
+                }
                 pos += 1;
                 code = (code << 8) | b as u32;
                 range <<= 8;
@@ -428,6 +449,9 @@ impl<'a> RangeDecoder<'a> {
         self.range = range;
         self.code = code;
         self.pos = pos;
+        if over_read {
+            self.over_read = true;
+        }
         if REVERSE {
             result
         } else {
@@ -451,6 +475,7 @@ impl<'a> RangeDecoder<'a> {
     ) -> u32 {
         let mut range = self.range;
         let mut code = self.code;
+        let mut over_read = self.over_read;
         let mut pos = self.pos;
         let bytes = self.bytes;
         let mut sym: usize = 1;
@@ -460,6 +485,9 @@ impl<'a> RangeDecoder<'a> {
         while i < bits {
             if range < TOP_VALUE {
                 let b = bytes.get(pos).copied().unwrap_or(0);
+                if pos >= bytes.len() {
+                    over_read = true;
+                }
                 pos += 1;
                 code = (code << 8) | b as u32;
                 range <<= 8;
@@ -485,6 +513,9 @@ impl<'a> RangeDecoder<'a> {
         self.range = range;
         self.code = code;
         self.pos = pos;
+        if over_read {
+            self.over_read = true;
+        }
         result
     }
 
