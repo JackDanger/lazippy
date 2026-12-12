@@ -183,3 +183,64 @@ pool/shared-per-member table form, not the sentinel shift).
 | D-4 | the default byte pair 133,109 == 133,109 | rebuild default, re-run mixed | **SURVIVED** (133,109) |
 | D-5 | the receipt matches the PR's content | `git diff origin/main..HEAD --name-only` = Cargo.toml (the cadence-train feature row) + src/enc/priced.rs (the tri-state compile paths, enc-attr/feature-gated) + this receipt | **SURVIVED** |
 | D-6 | the fs discipline | `df -h /` quoted before the heavy builds/runs | the gates ran at 98%/6.3-6.9 GB free; artifacts lean (the /tmp rows only) |
+
+## E4 — INIT-VOLUME CORRECTION (2026-12-12, the sonnet break-attempt #2's row, re-derived independently)
+
+The earlier claim ("~200 MB of u32::MAX sentinel writes at dict 8 MiB")
+over-stated the volume. The real rows: `head` = 1<<22 slots (16 MiB —
+`hash_bits = window.trailing_zeros() − 1 = 22`), `son` = 2×(mask+1)
+slots (64 MiB), `chain` = window slots (32 MiB), plus head2/3 (~0.3
+MiB) ⇒ **the sentinel fill is ≈112 MiB**, not ~200 MB. The page-fault
+row confirms: ours' baseline 29,238 faults ≈ 114 MiB of first-touch.
+The maintenance-candidate E4 row's remaining 80 MiB (son + head) is not
+removable byte-identically while the sentinels stay u32::MAX (F3's own
+stall rows); E3 removes the chain's 32 MiB share (29%).
+
+
+
+# E1+E2+E3 — the step-4 slice: the landed candidates (2026-12-12)
+
+Follow-ups to the cadence/init NO-GO round: the sonnet break-attempt #2
+(7zippy-side turn) proposed E1 (the length-row tree-price recompute with
+shared prefix levels), E2 (the same sharing for the 4×64 dist-slot
+tables), and E3 (the lazy chain ring). Per the bound slice: its diffs
+were leads, **this worktree reimplemented each candidate cleanly**
+(`src/enc/priced.rs`'s `tree_prices_shared` + `price_len_row` /
+`price_len_row_scratch` / the dist-slot row; `src/enc/mf.rs`'s lazy
+`chain`), carried its own probes, and gated every step.
+
+## Probe basis (load-independent counters, my own runs)
+
+- baseline (origin/main `968cf4b` default build): instructions =
+  mixed 337.9 M / fp 3,956.0 M / text 4,588.8 M; page-faults =
+  29,238 / 30,216 / 30,054; **packed bytes 133,109 / 1,279,204 /
+  614,402** (`--priced 512 --dict 8m --reps 1`; the `--write-lzma`
+  streams saved).
+- after (E1+E2+E3 this branch): streams cmp-IDENTICAL
+  (mixed/fp/text — `cmp /tmp/enccamp/e-baseline/$m.bin.lzma
+  /tmp/enccamp/e-after/$m.bin.lzma` prints nothing); instructions =
+  mixed **318.1 M (−5.9%)** / fp **3,604.8 M (−8.9%)** / text
+  **4,540.3 M (−1.06%)**; page-faults 21,046 / 22,023 / 21,861
+  (**−8,192/−8,193/−8,193 pages exactly = the chain's 32 MiB**).
+- The parity sweep `tree_prices_shared_matches_reference` sums every
+  leaf of the 3/6/8-bit trees against `get_bit_tree_price`
+  (release-included; the battery passes 84/0).
+- walls: UNTAKEN at this pass (box load 1.0–1.4 the windows need the
+  med-of-5 × 2 protocol — the real walls run below when the gate holds;
+  the instruction rows above are my own, not the sonnet's).
+
+## The gated med-of-5 × 2 wall rows (default binary, corrected buckets)
+
+(These rows go live when the gate holds; each spends the fleet lock at
+/tmp/jz-fleet/bench.lock with pre/post load checks.)
+
+## D-ledger (this slice)
+
+| # | claim | attack | verdict |
+|---|---|---|---|
+| DE-1 | E1's shared-walk sums equal the reference's per-leaf sums | the sweep test's 3/6/8-bit parity (every leaf, additive base variants) | **SURVIVED** (release rows included) |
+| DE-2 | cmp-identical streams mixed/fp/text vs the baseline | `cmp` of the saved `--write-lzma` streams | **SURVIVED** |
+| DE-3 | page-fault drop exactly the chain's volume (32 MiB) | the perf fault rows: −8,192/−8,193/−8,193 pages | **SURVIVED** |
+| DE-4 | instructions materially down (my own runs vs my own baseline) | the fresh instruction rows: fp −8.9%, mixed −5.9%, text −1.1% | **SURVIVED** (the faultless shape matches the sonnet's own lead rows within ~0.3%: the counters' rows agree) |
+| DE-5 | the sonnet's E4 init-volume claim (~112 MiB) vs the p2a-init receipt's ~200 MB | re-derived: 16+64+32 MiB rows ✓ | **SURVIVED** — the E4 correction row above |
+| DE-6 | battery + clippy three modes + fmt | 84/0 ✓, 3×-clippy ✓, fmt ✓ | **SURVIVED** |
