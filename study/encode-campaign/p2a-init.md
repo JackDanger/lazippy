@@ -244,14 +244,3 @@ were leads, **this worktree reimplemented each candidate cleanly**
 | DE-4 | instructions materially down (my own runs vs my own baseline) | the fresh instruction rows: fp −8.9%, mixed −5.9%, text −1.1% | **SURVIVED** (the faultless shape matches the sonnet's own lead rows within ~0.3%: the counters' rows agree) |
 | DE-5 | the sonnet's E4 init-volume claim (~112 MiB) vs the p2a-init receipt's ~200 MB | re-derived: 16+64+32 MiB rows ✓ | **SURVIVED** — the E4 correction row above |
 | DE-6 | battery + clippy three modes + fmt | 84/0 ✓, 3×-clippy ✓, fmt ✓ | **SURVIVED** |
-
-## WALL ROWS — untaken this pass (the honest null, 2026-12-12T08:1x)
-
-The gated med-of-5 × 2 wall protocol could not run this slice: the fleet
-lock at /tmp/jz-fleet/bench.lock was held >90s by another lane's debug
-builds (two attempts: `flock -w 90` and `flock -w 30` both
-"held"), and the 5-minute load reads 7.10 ≥ 3 through the window. The
-instruction/fault/byte gates above are complete and byte-safe; the wall
-rows (E1+E2+E3's own med-of-5 × 2 before/after, load-gated) remain an
-UNTAKEN row for the next pass — the honest-null clause the campaign's
-own banner carries; nothing here is claimed against it.
