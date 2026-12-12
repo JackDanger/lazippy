@@ -31,7 +31,7 @@
 use crate::enc::engine::{dist_slot, dist_state_for, Engine, MATCH_LEN_MIN, MAX_ENCODE_LEN};
 use crate::enc::mf::{CoderMatches, MatchFinder};
 use crate::range_coder::encoder::{
-    get_bit_price, get_bit_tree_price, get_direct_bits_price, get_reverse_bit_tree_price,
+    get_bit_price, get_direct_bits_price, get_reverse_bit_tree_price,
 };
 
 const REPS: usize = 4;
@@ -657,9 +657,7 @@ impl OptimalParser {
                 // slot prices (incl. the direct-bits cost for far slots)
                 for ds in 0..REPS {
                     let slot_probs = engine.dist_slot_probs(ds);
-                    for (slot, price) in self.dist_slot_prices[ds].iter_mut().enumerate() {
-                        *price = get_bit_tree_price(slot_probs, slot as u32);
-                    }
+                    tree_prices_shared(slot_probs, 6, 0, &mut self.dist_slot_prices[ds]);
                     let direct_rows = &mut self.dist_slot_prices[ds];
                     for (slot, price) in direct_rows.iter_mut().enumerate().skip(14) {
                         let direct = (slot >> 1) - 1 - 4;
@@ -803,17 +801,17 @@ impl OptimalParser {
         row.clear();
         row.resize(span, 0);
         let choice0_zero = get_bit_price(choice[0], 0);
-        for (s, cell) in row.iter_mut().take(8).enumerate() {
-            *cell = choice0_zero + get_bit_tree_price(low, s as u32);
-        }
+        let n_low = row.len().min(8);
+        tree_prices_shared(low, 3, choice0_zero, &mut row[..n_low]);
         let choice0_one = get_bit_price(choice[0], 1);
         let choice1_zero = get_bit_price(choice[1], 0);
-        for (s, cell) in row.iter_mut().enumerate().skip(8).take(8) {
-            *cell = choice0_one + choice1_zero + get_bit_tree_price(mid, (s - 8) as u32);
+        if row.len() > 8 {
+            let n_mid = (row.len() - 8).min(8);
+            tree_prices_shared(mid, 3, choice0_one + choice1_zero, &mut row[8..8 + n_mid]);
         }
         let choice1_one = get_bit_price(choice[1], 1);
-        for (s, cell) in row.iter_mut().enumerate().skip(16) {
-            *cell = choice0_one + choice1_one + get_bit_tree_price(high, (s - 16) as u32);
+        if row.len() > 16 {
+            tree_prices_shared(high, 8, choice0_one + choice1_one, &mut row[16..]);
         }
     }
 
@@ -835,17 +833,17 @@ impl OptimalParser {
             &mut self.rep_len_prices[pos_state * span..(pos_state + 1) * span]
         };
         let choice0_zero = get_bit_price(choice[0], 0);
-        for (s, cell) in row.iter_mut().take(8).enumerate() {
-            *cell = choice0_zero + get_bit_tree_price(low, s as u32);
-        }
+        let n_low = row.len().min(8);
+        tree_prices_shared(low, 3, choice0_zero, &mut row[..n_low]);
         let choice0_one = get_bit_price(choice[0], 1);
         let choice1_zero = get_bit_price(choice[1], 0);
-        for (s, cell) in row.iter_mut().enumerate().skip(8).take(8) {
-            *cell = choice0_one + choice1_zero + get_bit_tree_price(mid, (s - 8) as u32);
+        if row.len() > 8 {
+            let n_mid = (row.len() - 8).min(8);
+            tree_prices_shared(mid, 3, choice0_one + choice1_zero, &mut row[8..8 + n_mid]);
         }
         let choice1_one = get_bit_price(choice[1], 1);
-        for (s, cell) in row.iter_mut().enumerate().skip(16) {
-            *cell = choice0_one + choice1_one + get_bit_tree_price(high, (s - 16) as u32);
+        if row.len() > 16 {
+            tree_prices_shared(high, 8, choice0_one + choice1_one, &mut row[16..]);
         }
     }
 
@@ -1267,10 +1265,68 @@ impl OptimalParser {
     }
 }
 
+/// Leaf prices of a `bits`-deep binary-tree walk for symbols `0..out.len()`,
+/// each `base +` the sum of its root-to-leaf edge prices. Ascending symbols
+/// share their unchanged top levels with the previous symbol, so only the
+/// levels below the first differing bit re-read the tree — the same integer
+/// sums as `get_bit_tree_price` per leaf (the reference walks that same
+/// node set `(symbol | probs.len()) >> j` upward; the sums are unchanged).
+/// The callers pass `bits` and the addition base their tree level's own
+/// choice-row prefix carries.
+#[inline]
+fn tree_prices_shared(probs: &[u16], bits: u32, base: u32, out: &mut [u32]) {
+    // Rooted node walk: the level-j node index is `nodes[j]` (root = 1),
+    // and `cum[j]` prices the path down to level `j`. Ascending symbols
+    // with a common prefix share the top levels' carried state.
+    let mut cum = [0u32; 17];
+    let mut nodes = [1usize; 17];
+    cum[0] = base;
+    let mut prev: u32 = u32::MAX;
+    for (i, cell) in out.iter_mut().enumerate() {
+        let t = i as u32;
+        // The first level where `t` differs from the previous symbol.
+        let start = if prev == u32::MAX {
+            0
+        } else {
+            bits - (32 - (t ^ prev).leading_zeros()).min(bits)
+        };
+        for j in start..bits {
+            let bit = (t >> (bits - 1 - j)) & 1;
+            let node = nodes[j as usize];
+            cum[j as usize + 1] = cum[j as usize] + get_bit_price(probs[node], bit);
+            nodes[j as usize + 1] = (node << 1) | bit as usize;
+        }
+        *cell = cum[bits as usize];
+        prev = t;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::enc::engine::Engine;
+    use crate::range_coder::encoder::get_bit_tree_price;
+
+    /// E1/E2's parity row: the shared-leaf helper's sums equal the reference
+    /// per-leaf walk for every symbol of each tree depth it serves (3, 6,
+    /// 8 bits) — release-included, so the byte gate's rows hold everywhere.
+    #[test]
+    fn tree_prices_shared_matches_reference() {
+        for (bits, len) in [(3u32, 8usize), (6, 64), (8, 256)] {
+            let mut probs = Vec::with_capacity(len);
+            for i in 0..len {
+                probs.push(((i * 6_544_357 % 1000 + 1) % 1000) as u16 + 1);
+            }
+            let mut out = vec![0u32; len];
+            tree_prices_shared(&probs, bits, 41, &mut out);
+            for (t, cell) in out.iter().enumerate() {
+                assert_eq!(
+                    *cell,
+                    41 + get_bit_tree_price(&probs, t as u32),
+                    "shared walk diverged at t={t} bits={bits}"
+                );
+            }
+        }
+    }
 
     /// A fresh model prices a literal near one byte's worth of entropy:
     /// eight binquantized edges, each around (but not exactly) 16 units.
