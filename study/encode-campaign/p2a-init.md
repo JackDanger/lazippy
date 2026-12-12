@@ -78,6 +78,45 @@ event-class row; on mixed the C's leg fills ONCE (its parses' per-symbol
 `matchPriceCount++` never accumulates 64 — mixing-sizes members carry
 their own maintenance in the init fill) while ours refreshes 1,846 times.
 
+### H5 — the init decomposition (measured + code-read, 2026-12-12)
+
+Ours' P5 rows ≈ **16.3 ms absolute per encode** (24.3/7.6/7.9 ns/B by
+member size — the short member pays 3× per byte). Where it goes:
+
+-OURS' `MatchFinder::new` + `enable_tree` allocate and
+  **store-fill** ~200 MB of u32 slots at dict 8 MiB: `head` = 1<<24
+  NO_POS, `son` = 2×(mask+1) ≈ 16.7M, `chain` = window (freed in tree
+  mode — dead weight in NEW before enable_tree), `head2` 1k + `head3`
+  64k. `NO_POS = u32::MAX`, so every `vec![NO_POS; N]` is a real ~N
+  relay of u32::MAX stores (the OS zero-page does not apply) — bound
+  ≈ 192–200 MB ÷ ~12 GB/s ≈ 13–16 ms. the measured P5 rows (13–16.6 ms
+  absolute on all three members) are exactly this fill.
+
+- The C's own shape (read external/7zip-2606/C/LzFind.c:539–600):
+  `kEmptyHashValue = 0` and **positions start at 1** (`p->pos = 1` —
+  "smallest optimal value. do not change it"), so its own tables' empty
+  rows read the OS's zero pages (`Alloc`-edin — no explicit stores at
+  0-fill scale) — its init fill ≈ its `MatchFinder_Init_HighHash`'s
+  `hashMask+1` entries at ~10 GB/s ≈ milliseconds, and its row reads
+  bucket it under its drive/other rows (its own class rows never show a
+  P05-sized row).
+
+**The measured candidate (F3)**: move ours' empty-markers to 0 and
+shift ours' stored positions by +1 (the C's own convention), so ours'
+fill cost drops to (the OS's zeroish) page mapping — a ~13–16 ms per
+encode cut that gates bytes: every `NO_POS` comparison and
+`head[h?] = pos` write changes shape with it; the tree's own walk
+positions all shift by one — byte-identity must be re-proven on ALL the
+pinned rows (the walk visits the same nodes at positions ≥ 1; the
+NO_POS-sentinel semantics change to "0 = empty, positions ≥ 1").
+
+Risks to gate: the `insert_up_to`/`last_walk` key shapes (`(pos,
+pushed_end)` pairs stay as-is since neither is 0-based), the `chain`
+non-tree path (its own `vec![NO_POS; window]` = the same candidate), and
+the parser side's `opt_cur`/`opt_end` arithmetic (NOT position-typed —
+unaffected). The candidate's own byte gates: the pinned rows
+(133,109/614,402/1,279,204), the batteries, and the two windows.
+
 ## S4 — the BEFORE/AFTER protocol rows
 
 
