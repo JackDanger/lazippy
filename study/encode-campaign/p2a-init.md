@@ -172,3 +172,14 @@ pages and the walk's own per-hop rows stall at 0.2-1.3 IPC on the shapes
 that matter — the rows reject the candidate; the ~16.3 ms init row
 stands as the honest residual for the next-slice's own shapes (the
 pool/shared-per-member table form, not the sentinel shift).
+
+### D-ledger rows (the disproof pass, 2026-12-12, the slice's own claims attacked)
+
+| # | claim | attack command | verdict |
+|---|---|---|---|
+| D-1 | ours' fp cadence = 34,533 len-row refreshes (0.016/B); mixed = 1,846 (0.003/B); the C's fp = FA 2,884/FS 2,884/FL 3,800; mixed = 1+1+32 | rebuild the enc-attr build, re-encode both members (the enc-attr rows re-read); re-run the patched /tmp twin | **SURVIVED** (the rows reproduce exactly per member) |
+| D-2 | the cadence-train fp byte row shifted (1,278,656 vs the pinned 1,279,204) | rebuild with `--features enc-attr,cadence-train`, re-run fp: SHIFT_LOW 1,278,656 ✓; then the default build re-run: 1,279,204 ✓ | **SURVIVED** (the C1 candidate's byte-shift row re-measured; the default build's row unchanged) |
+| D-3 | the battery on this branch | `cargo test --workspace --release` | **SURVIVED** (83 passed / 0 failed) |
+| D-4 | the default byte pair 133,109 == 133,109 | rebuild default, re-run mixed | **SURVIVED** (133,109) |
+| D-5 | the receipt matches the PR's content | `git diff origin/main..HEAD --name-only` = Cargo.toml (the cadence-train feature row) + src/enc/priced.rs (the tri-state compile paths, enc-attr/feature-gated) + this receipt | **SURVIVED** |
+| D-6 | the fs discipline | `df -h /` quoted before the heavy builds/runs | the gates ran at 98%/6.3-6.9 GB free; artifacts lean (the /tmp rows only) |
