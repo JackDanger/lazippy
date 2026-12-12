@@ -82,3 +82,33 @@ their own maintenance in the init fill) while ours refreshes 1,846 times.
 
 
 ## D-ledger (the disproof pass for this slice)
+
+### The cadence-train candidate (C1) — measured NO-GO at its first shape (2026-12-12)
+
+Implementation: `cadence-train` feature + `LAZIPPY_CADENCE_TRAIN_MOD`
+(=64 default) — every coded symbol ticks one fused counter; at the
+threshold all maintenance counters reset together (the C's own fused
+train shape read from the vendored code). Byte gates run immediately:
+
+| member | pinned bytes | cadence-train bytes | verdict |
+|---|---:|---:|---|
+| mixed | 133,109 | 133,109 | pass |
+| fp | 1,279,204 | **1,278,656** | **byte-FAIL — the cadence shift moves the fp member's stream** |
+
+And its own maintenance rows read WORSE: fp `LEN_REFRESH_CALLS`
+34,533 → **70,120** (the fused reset zeroes all rows together, which in
+ours' solver re-triggers refresh per block-start far more often than the
+split per-pos-state cadence it replaced). The fp wall under the feature
+build read 4,400 ms/rep in the same probe window.
+
+**Verdict: the C-side cadence shape transposed verbatim is a no-go in
+ours' rows (bytes shift + refresh events double). The candidate knob is
+default-off (`cadence-train` behind a feature; unset env = 64-identical
+shape — never built by the default feature set either), the wires stay
+in the tree as instrumentation-shaped only if the next probe needs them,
+and the A3 reconciliation row (stores-only vs the P2a share) keeps
+standing: the amort lever's own band (0.979–1.029×) bounds the store
+slice, while ours' maintenance Ir/B (601 vs the C's 18 at fp) is
+comprised of the REFRESH RATE (ours 16.5e-3/B vs the C's 4.6e-3/B) and
+the per-refresh span — a cadence/shape candidate has to cut the ROWS,
+not the per-row work.
