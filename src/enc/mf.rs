@@ -257,7 +257,7 @@ impl MatchFinder {
             self.inserted += 1;
             if p + 4 <= self.pushed_end() {
                 if self.tree_mode() {
-                    self.tree_walk(p, self.depth, None, 0);
+                    self.tree_walk(p, self.depth, None, 0, false);
                 } else {
                     let h4 = self.hash4(p);
                     let slot = p & self.window_mask;
@@ -518,9 +518,9 @@ impl MatchFinder {
         }
         if len_best >= nice_len_limit {
             // Still link pos into its tree so later walks reach it.
-            self.tree_walk(pos, depth, None, 0);
+            self.tree_walk(pos, depth, None, 0, true);
         } else {
-            self.tree_walk(pos, depth, Some(&mut *out), len_best);
+            self.tree_walk(pos, depth, Some(&mut *out), len_best, true);
         }
         // A walk capped at the nice length may have a longer true match;
         // extend the longest entry to the real reach (the parse prices the
@@ -555,7 +555,10 @@ impl MatchFinder {
         depth: usize,
         out: Option<&mut CoderMatches>,
         len_best: usize,
+        _find: bool,
     ) {
+        #[cfg(feature = "enc-attr")]
+        let find = _find;
         let h4 = self.hash4(pos);
         let cand = self.head[h4];
         self.head[h4] = pos as u32;
@@ -575,6 +578,8 @@ impl MatchFinder {
             pos,
             len_limit,
             oldest: pos - cap,
+            #[cfg(feature = "enc-attr")]
+            find,
         };
         walk.run(&mut self.son, cand, depth, out, len_best);
     }
@@ -690,6 +695,9 @@ struct TreeWalk<'a> {
     len_limit: usize,
     /// Oldest absolute position still reachable (dict and slot-ring bound).
     oldest: usize,
+    /// Whether this walk is the finder's search (or a plain insert walk).
+    #[cfg(feature = "enc-attr")]
+    find: bool,
 }
 
 impl TreeWalk<'_> {
@@ -742,9 +750,18 @@ impl TreeWalk<'_> {
                 "tree prefix bound broken at pos {pos} cand {c}: claimed {len} (lo {len_lo} hi {len_hi})"
             );
             #[cfg(feature = "enc-attr")]
-            crate::enc::attr::bump(&crate::enc::attr::FM_STEPS, 1);
+            {
+                crate::enc::attr::bump(&crate::enc::attr::FM_STEPS, 1);
+                if self.find {
+                    crate::enc::attr::bump(&crate::enc::attr::FIND_STEPS, 1);
+                } else {
+                    crate::enc::attr::bump(&crate::enc::attr::INSERT_STEPS, 1);
+                }
+            }
             if byte(other, len) == byte(cur, len) {
                 len += 1;
+                #[cfg(feature = "enc-attr")]
+                let start_len = len - 1;
                 // Extend eight bytes at a time while a full word fits under
                 // the limit, then bytewise.
                 while len + 8 <= len_limit {
@@ -770,6 +787,11 @@ impl TreeWalk<'_> {
                         o.push(len, (pos - c - 1) as u32);
                     }
                 }
+                #[cfg(feature = "enc-attr")]
+                crate::enc::attr::bump(
+                    &crate::enc::attr::COMPARE_BYTES,
+                    len as u64 - start_len as u64,
+                );
                 if len >= len_limit {
                     set(lo_link, child_lo);
                     set(hi_link, child_hi);

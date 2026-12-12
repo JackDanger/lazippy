@@ -19,11 +19,12 @@ perf report -i /tmp/seg.data --no-children --stdio --sort sym 2>/dev/null | grep
   c="other";
   if (s ~ /__aarch64_ldadd8|clock_gettime|gettime|0x[0-9a-f]+$/) c="instrument";
   else if (engine == "twin26") {
-    if (s ~ /MatchFinder|Bt[2-5]_|Hc[2-5]_|GetMatchesSpec|SkipMatchesSpec|ReadMatchDistances|LzFind/) c="P01_walk";
+    if (s ~ /MatchFinder_Skip|MatchFinder_MovePos|MatchFinder_GetNextAvail|MatchFinder_ReadIfNecessary/) c="P04_dict_copy";
+    else if (s ~ /MatchFinder|Bt[2-5]_|Hc[2-5]_|GetMatchesSpec|SkipMatchesSpec|ReadMatchDistances|LzFind/) c="P01_walk";
     else if (s ~ /FillDistancesPrices|FillAlignPrices/) c="P02a_price_maint";
     else if (s ~ /GetOptimum|LitEnc_GetPrice|LitEnc_Matched_GetPrice|GetPrice_|PriceTable|LenPriceEnc/) c="P02b_optimum_price_walk";
     else if (s ~ /LitEnc_Encode|LenEnc_Encode|RcTree|RangeEnc|ShiftLow|RangeCoder|CodeOneBlock/) c="P03_emit_rc";
-    else if (s ~ /MatchFinder_MovePos|MoveWindow|memmov|memcpy/) c="P04_dict_copy";
+    else if (s ~ /MoveWindow|memmov|memcpy/) c="P04_dict_copy";
     else if (s ~ /LzmaEnc_WriteProperties|LzmaEncProps|PropsTo|LzmaEnc_Prepare|malloc|Alloc/) c="P05_props_init";
     else if (s ~ /Backward/) c="P03_emit_rc";
     else if (s ~ /LzmaEnc_Compress|LzmaEnc_Encode2|LzmaEncode|main/) c="drive";

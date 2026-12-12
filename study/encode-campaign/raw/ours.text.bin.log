@@ -1,60 +1,60 @@
-# cmd: perf stat -x, -e task-clock,cycles,instructions,branches,branch-misses,context-switches,page-faults -- taskset -c 0,1 encode_census  --dict 8m --reps 1 /tmp/enccamp/members/text.bin
+# cmd: perf stat -x, -e task-clock,cycles,instructions,branches,branch-misses,context-switches,page-faults -- taskset -c 0,1 encode_census --priced 512 --dict 8m --reps 1 /tmp/enccamp/members/text.bin
 member	unpacked	packed	wall_ms	mib_s
-text.bin	2097152	698427	846.6	2.36
-TOTAL	2097152	698427	846.6	2.36
-847.97,msec,task-clock,847973134,100.00,0.997,CPUs utilized
-2060902200,,cycles,635490242,74.00,2.430,GHz
-1343775191,,instructions,636030142,75.00,0.65,insn per cycle
-355224597,,branches,636079244,75.00,418.910,M/sec
-5890885,,branch-misses,423836882,49.00,1.66,of all branches
-23,,context-switches,847973134,100.00,27.124,/sec
-13715,,page-faults,847973134,100.00,16.174,K/sec
-# window end: OK r1-ours: post load 1 < 3 (2026-12-11T15:25:04+00:00)
-# cmd: perf stat -x, -e task-clock,cycles,instructions,branches,branch-misses,context-switches,page-faults -- taskset -c 0,1 encode_census  --dict 8m --reps 1 /tmp/enccamp/members/text.bin
+text.bin	2097152	614402	1475.5	1.36
+TOTAL	2097152	614402	1475.5	1.36
+1478.10,msec,task-clock,1478102186,100.00,0.999,CPUs utilized
+3592442270,,cycles,1108436939,74.00,2.430,GHz
+4781330791,,instructions,1108516592,74.00,1.33,insn per cycle
+823450823,,branches,1109180794,75.00,557.100,M/sec
+41914908,,branch-misses,738506986,49.00,5.09,of all branches
+13,,context-switches,1478102186,100.00,8.795,/sec
+30123,,page-faults,1478102186,100.00,20.380,K/sec
+# window end: OK r1-ours: post load 1 < 3 (2026-12-11T15:32:02+00:00)
+# cmd: perf stat -x, -e task-clock,cycles,instructions,branches,branch-misses,context-switches,page-faults -- taskset -c 0,1 encode_census --priced 512 --dict 8m --reps 1 /tmp/enccamp/members/text.bin
 member	unpacked	packed	wall_ms	mib_s
-text.bin	2097152	698427	907.3	2.20
-TOTAL	2097152	698427	907.3	2.20
-889.38,msec,task-clock,889380642,100.00,0.976,CPUs utilized
-2160893620,,cycles,666462822,74.00,2.430,GHz
-1339807983,,instructions,667120404,75.00,0.62,insn per cycle
-356464677,,branches,667744918,75.00,400.801,M/sec
-5877310,,branch-misses,443895962,49.00,1.65,of all branches
-17,,context-switches,889380642,100.00,19.114,/sec
-13716,,page-faults,889380642,100.00,15.422,K/sec
-# window end: OK r2-ours: post load 1 < 3 (2026-12-11T15:25:11+00:00)
-# cmd: perf stat -x, -e task-clock,cycles,instructions,branches,branch-misses,context-switches,page-faults -- taskset -c 0,1 encode_census  --dict 8m --reps 1 /tmp/enccamp/members/text.bin
+text.bin	2097152	614402	1470.6	1.36
+TOTAL	2097152	614402	1470.6	1.36
+1473.33,msec,task-clock,1473326474,100.00,0.999,CPUs utilized
+3561308968,,cycles,1104788052,74.00,2.417,GHz
+4779553031,,instructions,1104533312,74.00,1.34,insn per cycle
+829597358,,branches,1105369903,75.00,563.078,M/sec
+41407226,,branch-misses,736749733,50.00,4.99,of all branches
+20,,context-switches,1473326474,100.00,13.575,/sec
+30122,,page-faults,1473326474,100.00,20.445,K/sec
+# window end: OK r2-ours: post load 1 < 3 (2026-12-11T15:32:11+00:00)
+# cmd: perf stat -x, -e task-clock,cycles,instructions,branches,branch-misses,context-switches,page-faults -- taskset -c 0,1 encode_census --priced 512 --dict 8m --reps 1 /tmp/enccamp/members/text.bin
 member	unpacked	packed	wall_ms	mib_s
-text.bin	2097152	698427	863.0	2.32
-TOTAL	2097152	698427	863.0	2.32
-864.75,msec,task-clock,864746780,100.00,0.997,CPUs utilized
-2103786272,,cycles,648460513,74.00,2.433,GHz
-1342081511,,instructions,649163565,75.00,0.64,insn per cycle
-352769483,,branches,648741868,75.00,407.945,M/sec
-5967031,,branch-misses,431588127,49.00,1.69,of all branches
-8,,context-switches,864746780,100.00,9.251,/sec
-13714,,page-faults,864746780,100.00,15.859,K/sec
-# window end: OK r3-ours: post load 1 < 3 (2026-12-11T15:25:17+00:00)
-# cmd: perf stat -x, -e task-clock,cycles,instructions,branches,branch-misses,context-switches,page-faults -- taskset -c 0,1 encode_census  --dict 8m --reps 1 /tmp/enccamp/members/text.bin
+text.bin	2097152	614402	1464.2	1.37
+TOTAL	2097152	614402	1464.2	1.37
+1467.17,msec,task-clock,1467166568,100.00,0.999,CPUs utilized
+3572912083,,cycles,1100360653,74.00,2.435,GHz
+4815068802,,instructions,1100000579,74.00,1.35,insn per cycle
+824169095,,branches,1100355989,74.00,561.742,M/sec
+41299440,,branch-misses,733976568,50.00,5.01,of all branches
+11,,context-switches,1467166568,100.00,7.497,/sec
+30122,,page-faults,1467166568,100.00,20.531,K/sec
+# window end: OK r3-ours: post load 1 < 3 (2026-12-11T15:32:19+00:00)
+# cmd: perf stat -x, -e task-clock,cycles,instructions,branches,branch-misses,context-switches,page-faults -- taskset -c 0,1 encode_census --priced 512 --dict 8m --reps 1 /tmp/enccamp/members/text.bin
 member	unpacked	packed	wall_ms	mib_s
-text.bin	2097152	698427	844.8	2.37
-TOTAL	2097152	698427	844.8	2.37
-847.83,msec,task-clock,847827395,100.00,0.999,CPUs utilized
-2073542860,,cycles,636001305,75.00,2.446,GHz
-1342400348,,instructions,635886340,75.00,0.65,insn per cycle
-352019778,,branches,635781150,74.00,415.202,M/sec
-5946725,,branch-misses,423987300,50.00,1.69,of all branches
-9,,context-switches,847827395,100.00,10.615,/sec
-13713,,page-faults,847827395,100.00,16.174,K/sec
-# window end: OK r4-ours: post load 1 < 3 (2026-12-11T15:25:24+00:00)
-# cmd: perf stat -x, -e task-clock,cycles,instructions,branches,branch-misses,context-switches,page-faults -- taskset -c 0,1 encode_census  --dict 8m --reps 1 /tmp/enccamp/members/text.bin
+text.bin	2097152	614402	1460.4	1.37
+TOTAL	2097152	614402	1460.4	1.37
+1461.72,msec,task-clock,1461721840,100.00,0.998,CPUs utilized
+3566966985,,cycles,1096235848,74.00,2.440,GHz
+4782597093,,instructions,1096875958,75.00,1.34,insn per cycle
+823060563,,branches,1097019284,75.00,563.076,M/sec
+41780597,,branch-misses,729548438,49.00,5.08,of all branches
+17,,context-switches,1461721840,100.00,11.630,/sec
+30122,,page-faults,1461721840,100.00,20.607,K/sec
+# window end: OK r4-ours: post load 1 < 3 (2026-12-11T15:32:28+00:00)
+# cmd: perf stat -x, -e task-clock,cycles,instructions,branches,branch-misses,context-switches,page-faults -- taskset -c 0,1 encode_census --priced 512 --dict 8m --reps 1 /tmp/enccamp/members/text.bin
 member	unpacked	packed	wall_ms	mib_s
-text.bin	2097152	698427	800.8	2.50
-TOTAL	2097152	698427	800.8	2.50
-803.83,msec,task-clock,803831500,100.00,0.999,CPUs utilized
-1966561472,,cycles,603016869,75.00,2.446,GHz
-1345377939,,instructions,602933552,75.00,0.68,insn per cycle
-351858772,,branches,602799509,74.00,437.727,M/sec
-5979108,,branch-misses,401929939,50.00,1.70,of all branches
-9,,context-switches,803831500,100.00,11.196,/sec
-13716,,page-faults,803831500,100.00,17.063,K/sec
-# window end: OK r5-ours: post load 1 < 3 (2026-12-11T15:25:30+00:00)
+text.bin	2097152	614402	1453.8	1.38
+TOTAL	2097152	614402	1453.8	1.38
+1456.62,msec,task-clock,1456619337,100.00,0.999,CPUs utilized
+3549012452,,cycles,1092807986,75.00,2.436,GHz
+4776045378,,instructions,1092487021,75.00,1.35,insn per cycle
+823169197,,branches,1092604589,75.00,565.123,M/sec
+41860287,,branch-misses,728147064,49.00,5.09,of all branches
+21,,context-switches,1456619337,100.00,14.417,/sec
+30123,,page-faults,1456619337,100.00,20.680,K/sec
+# window end: OK r5-ours: post load 1 < 3 (2026-12-11T15:32:36+00:00)

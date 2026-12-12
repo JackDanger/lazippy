@@ -59,6 +59,10 @@ counters!(
     P3_EMIT_NS,
     P4_COPY_NS,
     P5_INIT_NS,
+    // The walk-kind split (the H1 probe's per-position rows): the steps a
+    // search walk visited vs the steps an insert-only walk visited.
+    FIND_STEPS,
+    INSERT_STEPS,
 );
 
 #[inline(always)]
