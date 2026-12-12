@@ -80,6 +80,7 @@ pub(crate) fn get_bit_price(prob: u16, bit: u32) -> u32 {
 /// Static price of walking a bit tree down to `symbol` (`probs.len()` slots,
 /// node ids from 1), summing [`get_bit_price`] per edge.
 #[inline]
+#[cfg_attr(not(test), allow(dead_code))] // E1/E2 replaced the production callers; the parity test keeps the reference row alive
 pub(crate) fn get_bit_tree_price(probs: &[u16], symbol: u32) -> u32 {
     let mut price = 0;
     let mut symbol = symbol | probs.len() as u32;

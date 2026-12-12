@@ -168,7 +168,8 @@ impl MatchFinder {
             buf: Vec::new(),
             base: 0,
             head: vec![NO_POS; 1usize << hash_bits],
-            chain: vec![NO_POS; window],
+            chain: Vec::new(),
+
             head2: vec![NO_POS; HASH2_SIZE],
             head3: vec![NO_POS; HASH3_SIZE],
             son: Vec::new(),
@@ -224,6 +225,12 @@ impl MatchFinder {
 
     /// Append raw input bytes to the window.
     pub(crate) fn push(&mut self, data: &[u8]) {
+        // The chain ring is only read by the hash-chain walks; tree mode
+        // never touches it, so the priced tier (enable_tree before any
+        // push) skips this whole 32 MiB sentinel fill at dict 8 MiB.
+        if self.chain.is_empty() && self.son.is_empty() {
+            self.chain = vec![NO_POS; self.window_mask + 1];
+        }
         self.buf.extend_from_slice(data);
     }
 
