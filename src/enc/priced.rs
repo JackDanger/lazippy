@@ -196,6 +196,13 @@ pub(crate) struct OptimalParser {
     len_counters: Vec<u32>,
     dist_counter: u32,
     align_counter: u32,
+    /// The fused cadence train (the `cadence-train` feature): every coded
+    /// symbol ticks it, and when it reaches the threshold all maintenance
+    /// counters reset together (the C's own per-64-train shape).
+    #[cfg(feature = "cadence-train")]
+    train_counter: u32,
+    #[cfg(feature = "cadence-train")]
+    train_threshold: u32,
 
     matches: CoderMatches,
     /// Chain-walk depth for this tier's match searches.
@@ -261,6 +268,13 @@ impl OptimalParser {
             len_counters: vec![0; pos_states],
             dist_counter: 0,
             align_counter: 0,
+            #[cfg(feature = "cadence-train")]
+            train_counter: 0,
+            #[cfg(feature = "cadence-train")]
+            train_threshold: std::env::var("LAZIPPY_CADENCE_TRAIN_MOD")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(64),
             matches: CoderMatches::new(),
             mf_depth: if mf_depth == 0 {
                 TREE_DEPTH_DEFAULT
@@ -297,14 +311,29 @@ impl OptimalParser {
         let _opt_guard = crate::enc::attr::OptGuard::start();
         // Book-keep the refresh counters for the symbol the drive just coded
         // (the previous call's decision).
-        if let Some((_, back, coded_pos_state)) = self.last_symbol.take() {
-            self.len_counters[coded_pos_state] =
-                self.len_counters[coded_pos_state].saturating_sub(1);
-            if back >= REPS as i32 {
-                self.dist_counter = self.dist_counter.saturating_sub(1);
-                let d = (back - REPS as i32) as u32;
-                if d as usize >= 128 && dist_slot(d) >= 14 {
-                    self.align_counter = self.align_counter.saturating_sub(1);
+        if let Some(last_symbol) = self.last_symbol.take() {
+            #[cfg(feature = "cadence-train")]
+            {
+                let _ = last_symbol;
+                self.train_counter += 1;
+                if self.train_counter >= self.train_threshold {
+                    self.train_counter = 0;
+                    self.align_counter = 0;
+                    self.dist_counter = 0;
+                    self.len_counters.fill(0);
+                }
+            }
+            #[cfg(not(feature = "cadence-train"))]
+            {
+                let (_, back, coded_pos_state) = last_symbol;
+                self.len_counters[coded_pos_state] =
+                    self.len_counters[coded_pos_state].saturating_sub(1);
+                if back >= REPS as i32 {
+                    self.dist_counter = self.dist_counter.saturating_sub(1);
+                    let d = (back - REPS as i32) as u32;
+                    if d as usize >= 128 && dist_slot(d) >= 14 {
+                        self.align_counter = self.align_counter.saturating_sub(1);
+                    }
                 }
             }
         }

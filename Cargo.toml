@@ -53,6 +53,7 @@ single-bit-chain = []
 ring-window = []
 # Encode attribution counters for the encode census (zero cost when off).
 enc-attr = []
+cadence-train = []
 # Audit-only: `benches/competitors.rs` builds the vendored competitor C legs
 # (7-Zip SDK 25.01 / xz 5.6.4 liblzma / p7zip 16.02, see external/) and
 # activates the lzma-rs path dev-dependency. Bench-only; the production path
