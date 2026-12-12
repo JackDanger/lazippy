@@ -151,3 +151,24 @@ slice, while ours' maintenance Ir/B (601 vs the C's 18 at fp) is
 comprised of the REFRESH RATE (ours 16.5e-3/B vs the C's 4.6e-3/B) and
 the per-refresh span — a cadence/shape candidate has to cut the ROWS,
 not the per-row work.
+
+### F3 measured and REJECTED (2026-12-12)
+
+The follow-up rows (the candidate's own code built, ran, measured, and
+REJECTED — the working-tree rows stay OUT of the PR; only this row lands):
+
+| gate | pre-F3 | F3 build | verdict |
+|---|---|---|---|
+| bytes (mixed/text/fp) | 133,109 / 614,402 / 1,279,204 | **identical** | pass |
+| walls (fresh 1-rep rows) | 92-95 / 1467 / 1069 ms | **434 / 10.1k / 5.4-6.0k ms** | **REJECT** |
+| warm 5-rep rows | — | mixed 307, fp 6,844 | REJECT |
+| fp cycles | ~2.6 G | 3.08 G (+18%) | |
+| fp IPC | 1.64 | 1.31 | |
+| fp CPUs utilized | ~1.0 | **0.206** | the memory-side stall shape swamps the intended ~16 ms cut |
+
+The zero-sentinel trick (kEmptyHashValue=0 + the OS zero pages) is NOT a
+free row in ours' own walker: the walker's stores COW the shared zero
+pages and the walk's own per-hop rows stall at 0.2-1.3 IPC on the shapes
+that matter — the rows reject the candidate; the ~16.3 ms init row
+stands as the honest residual for the next-slice's own shapes (the
+pool/shared-per-member table form, not the sentinel shift).
