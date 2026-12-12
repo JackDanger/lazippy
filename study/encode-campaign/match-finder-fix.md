@@ -212,3 +212,15 @@ python3 - <<patch: /tmp copies of external/7zip-2606/C/LzFind.c             # th
 /tmp/7zdrv26/lzenc26_steps /tmp/enccamp/members/{repeat100k,mixed,text,fp}.bin
 ```
 (None of the /tmp patched copies or binaries are vendored.)
+## D-ledger — the disproof pass (2026-12-12, overseer-ordered)
+
+| # | claim | attack command | verdict |
+|---|---|---|---|
+| D-1 | Byte gates: mixed pinned output = 133,109 == 133,109 (default vs feature) | re-ran both builds fresh post-PR: `cargo build --release [--features enc-attr] --example encode_census` + two `encode_census --priced 512 --dict 8m --reps 1 mixed.bin` runs on each build | **SURVIVED** (both builds' packed = 133,109; the feature build's own [enc-attr] rows re-printed the same FM_STEPS 590,048 / COMPARE_BYTES 52,047,124 / FIND 2,101 / INSERT 587,947 counters this pass) |
+| D-2 | P2a re-attribution: ours 14.9% (mixed) / 20.3% (fp), the C's ~2% | an independent re-parser (a fresh python stats pass, not `seg_class_med.py`) over the raw `study/encode-campaign/raw/class.*.log`/`/tmp/enccamp/mf-fix/` rows | **SURVIVED** (re-derived mixed 14.9, fp 20.3, fp-twin 2.0; mixed-twin's P02a row absent = ~0 as claimed) |
+| D-3 | The battery | `cargo test --workspace --release` | **SURVIVED** (83 passed / 0 failed) |
+| D-4 | The receipt matches the PR's content | `git diff origin/main..HEAD --name-only` | **SURVIVED** (receipt `study/encode-campaign/match-finder-fix.md` 214 lines + raw logs + the two instrumented files + the two classifier/runner fixes) |
+| D-5 | The P5 init amortization row (23.5/7.7/7.8 ns/B) | re-derived med-of-5 from the raw window logs via an independent python stats pass | **SURVIVED** (23.497 / 7.679 / 7.751, exactly) |
+| D-6 | H1/H2's walk-counter rows (ours 1.088/0.876 steps-B vs the C's 1.087/0.875; cmp 88.5/hop vs the C's 90.0) | re-ran `/tmp/7zdrv26/lzenc26_steps` on all four members | **SURVIVED** (V/C/K and sv/sc/sk rows reproduce exactly per member) |
+
+**The ship-gap check the steer also carried**: origin/main's tip (`f1da0d0` = PR #39) matched the overseer's own read — PR #40 stays open (the branch `perf/match-finder-fix` @ `0b2fffd` pushed, `gh pr list` shows it OPEN); the PR body was not ship-marked at open time and got re-marked in this pass.
