@@ -255,3 +255,14 @@ instruction/fault/byte gates above are complete and byte-safe; the wall
 rows (E1+E2+E3's own med-of-5 × 2 before/after, load-gated) remain an
 UNTAKEN row for the next pass — the honest-null clause the campaign's
 own banner carries; nothing here is claimed against it.
+
+**The gated attempts' trace (this slice, 2026-12-12 07:32–08:4x UTC):**
+six load-gated windows attempted; every one read a 5-minute load ≥ 3 at
+its own pre-check (the last six rows: "SKIP … load 5 ≥ 3", "load 4 ≥ 3",
+"load 3 ≥ 3" — the attempts' own readings live in
+`/tmp/enccamp/ebin/walls2/log`), plus two fleet-lock bids that read
+"held" (>90 s and >30 s). The wall rows remain an untaken row for the
+next pass per the standing protocol: no load-gated med-of-5 ever ran on
+this pass's box, and nothing is claimed against it. The instruction/
+fault/byte gates above (load-independent counters and the cmp rows) are
+this pass's evidence.
