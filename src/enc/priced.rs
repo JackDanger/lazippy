@@ -348,6 +348,9 @@ impl OptimalParser {
             return (len, back);
         }
 
+        #[cfg(feature = "enc-attr")]
+        crate::enc::attr::bump(&crate::enc::attr::N_WINDOWS, 1);
+
         // A fresh pricing window at `pos` (== the engine's current position,
         // so its pos-state is this one's too).
         self.opt_cur = 0;
@@ -527,6 +530,8 @@ impl OptimalParser {
             if self.matches.count > 0
                 && self.matches.lens[self.matches.count - 1] as usize >= self.sweep_nice
             {
+                #[cfg(feature = "enc-attr")]
+                crate::enc::attr::bump(&crate::enc::attr::SWEEP_BREAKS, 1);
                 break;
             }
             avail = avail.saturating_sub(1);
@@ -551,6 +556,24 @@ impl OptimalParser {
 
         let len0 = self.convert_opts();
         self.last_symbol = Some((len0, self.opts[len0].back_prev, engine.pos_state()));
+        #[cfg(feature = "enc-attr")]
+        {
+            let end = self.opt_end;
+            let b = if end <= 2 {
+                &crate::enc::attr::W_END_1_2
+            } else if end <= 8 {
+                &crate::enc::attr::W_END_3_8
+            } else if end <= 32 {
+                &crate::enc::attr::W_END_9_32
+            } else if end <= 128 {
+                &crate::enc::attr::W_END_33_128
+            } else if end <= 1024 {
+                &crate::enc::attr::W_END_129_1K
+            } else {
+                &crate::enc::attr::W_END_GT1K
+            };
+            crate::enc::attr::bump(b, 1);
+        }
         (len0, self.opts[len0].back_prev)
     }
 
