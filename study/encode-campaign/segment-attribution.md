@@ -71,12 +71,12 @@ Two independent instruments, stated with their own costs:
 
 | member | engine | wall ms (med) | cycles | instructions | task-clock ns/B | wall ratio ours/c26 |
 |---|---|---:|---:|---:|---:|---:|
-| mixed | ours (priced@512) | 145.41 | 355.96 M | 707.27 M | 216.7 | 3.97× |
-| mixed | twin26 | 36.67 | 89.75 M | 267.10 M | 54.6 | |
-| text | ours (priced@512) | 1834.64 | 4473.63 M | 6500.82 M | 874.9 | 1.53× |
-| text | twin26 | 1199.09 | 2922.79 M | 2647.47 M | 571.8 | |
-| fp | ours (priced@512) | 1631.56 | 3993.92 M | 6207.91 M | 777.9 | 1.87× |
-| fp | twin26 | 872.95 | 2126.53 M | 1897.62 M | 416.2 | |
+| mixed | ours (priced@512) | 145.41 | 355.96 M | 707.27 M | 216.7 | **3.82×** (re-derived from the raws; the first print 3.97× used a 36.67 twin med below its own window min) |
+| mixed | twin26 | **38.08** *(was printed 36.67 — outside its own window min/max)* | 89.75 M | 267.10 M | 54.6 | |
+| text | ours (priced@512) | 1834.64 | 4473.63 M | 6500.82 M | 874.9 | **1.49×** (was 1.53×) |
+| text | twin26 | **1232.83** *(was printed 1199.09 — equals no window in its own raw set)* | 2922.79 M | 2647.47 M | 571.8 | |
+| fp | ours (priced@512) | 1631.56 | 3993.92 M | 6207.91 M | 777.9 | **1.95×** (was 1.87×) |
+| fp | twin26 | **837.51** *(was printed 872.95 — above its own window max)* | 2126.53 M | 1897.62 M | 416.2 | |
 | mixed | ours default build (short probe) | 87.0 (med of 3) | — | — | 129.6 | 2.34× |
 
 Instruction spreads sit within 0.5–2% over the five windows on every
@@ -123,18 +123,59 @@ med-of-5 as above; raw logs `/tmp/enccamp/greedy-default/*`:
 (ours-greedy table's A2 verdict rides this section; the share medians
 come from `seg_class_med.py` over the five class windows per side.)
 
+### Post-audit corrections (2026-12-12, overseer audit 7zippy#118)
+
+The overseer's standing-disproof round (PR #118 on the 7zippy side; its
+own D-row table carries D1–D7) re-derived this receipt's published
+med-of-5 tables from their own committed raw windows. Three printed
+numbers did not survive their own raws; the corrections, applied above:
+
+| D# | claim | verdict | this receipt's change |
+|---|---|---|---|
+| D1 | "P1 1.85×/B at the 8 MiB pin" | magnitude refuted; band adopted: **1.2–1.9×/B** (text 1.81× / fp 1.95× with the honest twin med; the sampled-class read **1.22×**) | the verdict-4 prose re-banded + the A5 row's point claim dropped |
+| D2 | twin-leg med walls 36.67 / 1199.09 / 872.95 ms | refuted — they sit outside their own window min/max; the honest meds read **38.08 / 1232.83 / 837.51 ms** → the instrument-class ratios re-read **3.82× / 1.49× / 1.95×** | the wall table re-stated with the derivation markers; the whole instrument-class table marked superseded-by-#40's default-binary rows (2.49× / 1.18× / 1.28×) |
+| D3 | A2's emit shares (51.1% ours / 17.7% twin) + the greedy walls (51.93/37.81/1.373×, 847.97/1245.34/0.681×, 722.02/840.98/0.858×) | **verified exactly** by the overseer's own re-derivation (to the digit) | the A2 row stands; **these rows are not re-litigated** |
+| D4 | P2a folklore refutation (0.7–12.8%) | survived as written | nothing changed; A3's own band rows stand |
+| D5 | the 0.583 census cell "rides the wrapper (+threading)" | survived (wrapper), refuted (+threading) — the strict thread-1 pairing reads the census row single-worker on both engines | the A8 row's wordings drop the qualifier |
+| D6 | verdict-1's Ir prose ("1,891 Ir/B → 1.48×") | refuted — the arithmetic hit the wrong envelope: the honest read is ≈3,100 Ir/B → **778 vs 639 = 1.22×** (the A5 row already carried it) | verdict-1's derivations corrected above |
+| D7 | the byte mesh 133,174 / 133,109 / 133,159 unreconciled | justified — three different builds' rows sat in one prose without labels | **reconciled here per build (below)** |
+
+**D7's reconciliation per build (the goal's own bounded answer):**
+
+- **133,109** = our **priced@512** tier's pinned mixed bytes at dict
+  8 MiB — the byte row every byte gate in this receipt quotes
+  (`133,109 == 133,109` = the default binary vs the enc-attr build of
+  the same tier; the "replicated bit-for-bit" prose covered exactly that
+  pin, not all tiers).
+- **133,174** = our **greedy** tier's mixed bytes at the same pinned
+  settings — this receipt's own greedy cross-check rows (the raw row
+  `raw/greedy-feature-mixed-head.txt` carries it; +65 bytes over the
+  priced tier's own, which is the greedy tier's own size row).
+- **133,159** = the **standing confidence-audit receipt's own
+  ours-greedy cell** (`study/confidence-audit-lazippy.md:122`,
+  measured in that audit's own runs — an earlier receipt generation than
+  this campaign's). The two greedy-mode numbers (the standing grid's
+  133,159 vs this campaign's fresh-window 133,174) disagree by 15 bytes
+  on the same-named member and settings: **a real standing-table
+  inconsistency, named here and left to the slab owner's
+  reconciliation** — this docs slice does not fix standing audit rows
+  silently.
+
 ### The priced-tier verdict
 
 1. **The dominant segment, by measurement: the match-finder walk (P1),
    with the optimum-walk pricing (P2b) as the second term** — on both
    engines. Encoder-instruction shares: ours P1 25.9/25.1/16.4% vs
-   twin26 78.3/50.6/46.7%; the class-gap picture on text/fp puts ours'
-   walk at ~1.9× the C leg's per-byte instructions (ours text encoder
-   ~1,891 Ir/B × 25.1% = 475 Ir/B vs twin 1,262.5 × 50.6% = 639 Ir/B...
-   at matched bytes ours' P1 Ir/B 1.48× the twin's; the load-bearing
-   point: BOTH sides' leading segment is P1+P2b combined (ours 57–64%,
-   twin 93–95% on text/fp) — the parse's walk phase, not the pricing's
-   table phase.
+   twin26 78.3/50.6/46.7%. **POST-AUDIT IR CORRECTION (7zippy#118 D6)**:
+   the first derivations used the wrong envelope — the honest read is
+   ours' text encoder ≈ **3,100 Ir/B** (6500.82 M instructions / 2,097,152
+   bytes), so ours' P1 = 3,100 × 25.1% = **778 Ir/B** vs the twin's
+   1,262.5 × 50.6% = **639 Ir/B** → **1.22×** — the same read this
+   receipt's own A5 row already carried; the earlier "1,891 Ir/B → 475 →
+   1.48×" prose no longer stands. The load-bearing point survives
+   unchanged: BOTH sides' leading segment is P1+P2b combined (ours
+   57–64%, twin 93–95% on text/fp) — the parse's walk phase, not the
+   pricing's table phase.
 2. **The folklore "price recompute dominates" is REFUTED at the bound
    reading (P2a = price-table maintenance)**: ours P2a = 8.2/1.6/12.8%
    of the encoder's instructions (4.2/0.78/5.9% of the covered clock),
@@ -145,23 +186,30 @@ come from `seg_class_med.py` over the five class windows per side.)
    253.8 ns/B (text) vs the C side's GetOptimum-class 242.5 ns/B
    equivalent — the "2× per-event" standing row (A6) describes the dict
    1 MiB era; at the 8 MiB pin the residual prices are the same class.
-4. **The wall's excess lives in the P1 walk** — ours' text window P1
-   ns/B 537.7 vs the C's walk-class 291.4 ns/B equivalent — **1.85×** on
-   the same member and settings; fp: ours 363.6 vs 194.3 ns/B — 1.87×;
-   mixed (post-dict lift) ours 37.1 — member too small for a stable
-   enumeration there (the dict-8m parse costs concentrate in init on it).
-5. **The mixed wall row exceeds the standing band** (3.97× at dict 8 MiB
-   vs the standing 1.20–2.60× priced-tier row, and 2.34× on the default
-   build's short probe): the standing row's 2.60× came from
-   criterion-benchmarked rows (carrying the boxvariance, 10 samples
-   medians, without perf-stat instrumentation); this receipt's med runs
-   are one-shot fresh processes at the same settings — the discrepancy
-   (3.97× vs 2.60×) is itself honest and stays stated: a floor-raise on
-   the mixed row that a loop-mode (criterion, reused context) closes on
-   the instrument side; the campaign's next step (not this slice) is a
-   criterion-row cross-check of the same member. INCLUDE: the instrument
-   in the FEATURE build costs +52.5%, all of which is absent in the
-   default build.
+4. **The wall's excess lives in the P1 walk at the point the clocks were
+   printed — POST-AUDIT RE-BAND (7zippy#118 D1)**: the honest row is a
+   **band, 1.2–1.9×/B, not a point**: with the corrected twin meds, text
+   reads ours 537.7 ns/B vs the C's walk-class ~292.5 ns/B equivalent =
+   **1.81×**, fp reads ours 363.6 vs ~186.2 ns/B = **1.95×**; the
+   sampled-class instruction read is **1.22×** (778 vs 639 Ir/B — see
+   verdict 1's correction). (The first print's "1.85×" mixed point row
+   was one instrument read carrying its own cost; the band subsumes
+   every shipped read.) mixed stays member-too-small for a stable
+   enumeration at the 8 MiB pin (the parse costs concentrate in init).
+5. **The mixed wall row exceeds the standing band** — POST-AUDIT
+   RESTATEMENT (7zippy#118 D2): the feature-build print carried
+   3.97×/2.34× on a twin med below its own window min; the honest
+   instrument-class reads are **3.82× (raws) / 2.28× (the default-build
+   short probe at the corrected twin med)**, and **#40's default-binary
+   standing rows supersede the whole instrument class at 2.49×**
+   (ours 94.95 ms vs the C legs 38.18 ms at the corrected buckets).
+   The imbalance shapes are unchanged: the standing row's own 2.60×
+   threshold came from criterion-benchmarked rows (10 samples medians,
+   no perf-stat rows); this receipt's med runs are one-shot fresh
+   processes at the same settings — a criterion-row cross-check of the
+   same member is the campaign's next step (not this slice). INCLUDE:
+   the instrument in the FEATURE build costs +52.5%, all of which is
+   absent in the default build.
 6. **Nothing at this slice proposes a fix** — instrumentation only.
 
 ## The first instrument-commissioning receipts (superseded earlier states; kept as commissioning evidence)
@@ -179,10 +227,10 @@ come from `seg_class_med.py` over the five class windows per side.)
 | A2 | At the **26.06 pin** the mixed row reads **+47.8%** (`7z#38` receipt) | `study/adversarial-competitors.md` (PR #38 `d82058b`): ours_greedy ÷ `sevenzip_sdk_c26` mixed **0.676 / 0.670**; the receipt names the 25.01→26.06 delta as range-emitter codegen (`low2` carry hoist, `sym >>= 1` off the parity read, `posState&nbsp;<<` hoists) — 18 lines, byte-identical | **CONFIRMED, and located by segment** (the greedy cross-check rows below, this receipt): ours-greedy ÷ twin26 wall on mixed = **1.373×** in this protocol's fresh-window med-of-5 (the pinned criterion rows' 0.676/0.670 = 1.48× at their engine loop) — the deficit's class location: ours' **P3-emit share 51.1%** of the encoder's instructions (P4-copy 8.7%) vs the C leg's emit 17.7% — the pinned emit-codegen story survives its own segment split; ours P3 carries the row. Text/fp greedy rows stay ours-under (0.681×/0.858× walls; the pinned 0.60×/0.82× class) |
 | A3 | **LAZIPPY_PRICE_AMORT** (skip-commit store, PR #32, byte-identical) re-measured **NO-GO: 0.979–1.029× = noise** (round 2) | `study/adversarial-encode.md` grid3 rows (base vs `amort`; `grid3.sh`; `LAZIPPY_PRICE_AMORT=1 … encode_census --dict 1m …`) | **Confirmed bounded**: the amort lever's target class (P2a stores) reads 1.6–12.8% of encoder instructions at the 8 MiB pin; a lever bounded by that ceiling cannot move the wall beyond ~0.6–13% even at total elimination — consistent with the NO-GO receipt |
 | A4 | Folklore: **"price recompute dominates"** | tension in `encode-priced-wall.md` verdict 4; never segment-proven | **REFUTED at the table-maintenance reading** (P2a shares above); **at the P2b reading** the optimum-walk is a co-leader on text/fp but ours is at **parity per byte** (253.8 vs 242.5 ns/B) — there is no per-event-pricing dominance to chase |
-| A5 | The **finder is at twin parity** (already walks 7-Zip's step count) | `encode-priced-wall.md` verdict 1 (tree steps/B parity at dict 1 MiB) | **Superseded at dict 8 MiB**: ours' P1 reads **1.85×** the C walk's per-byte time on both in-engine instruments (ns clocks: 537.7 vs 291.4 ns/B text; the sampled-class instruction read reads 778 vs 639 Ir/B ≈ 1.22× — the two reads differ by their own noise models, both above parity) — dict-1 MiB parity does not carry to the pinned dict |
+| A5 | The **finder is at twin parity** (already walks 7-Zip's step count) | `encode-priced-wall.md` verdict 1 (tree steps/B parity at dict 1 MiB) | **Superseded at dict 8 MiB + POST-AUDIT RE-BAND (7zippy#118 D1/D6)**: the honest row is a **band, 1.2–1.9×/B** (text 1.81× / fp 1.95× by the corrected twin med ns read; **1.22×** by the sampled-class instruction read, 778 vs 639 Ir/B) — the first print's 1.85× point row no longer stands; dict-1 MiB parity does not carry to the pinned dict |
 | A6 | The remaining wall is the **parser's per-event cost**, ~2× per pricing event (dickens/sao/mr) | `encode-priced-wall.md` event table | **Superseded per byte at the 8 MiB pin**: ours P2b 253.8 ns/B ≈ the C GetOptimum-class 242.5 ns/B (text) — parity per byte; the "2×" was the event-mix's shape at dict 1 MiB, not a residual at 8 MiB |
 | A7 | The fused parser moved priced tier **1.45× → 1.41×**; the honest residue "the parser spends 1.5–2× the C twin's cycles per pricing event" | `study/parser-fusion-wall.md` | **Confirmed** as the 1 MiB receipt's own reading; this receipt's 8 MiB rows re-locate the residual per the rows above (P1 divergence; P2b parity) |
-| A8 | The census "raw wall" (0.583×) rides wrapper threading; the codec-level parse wall stands ~1.41× | LANE_AGREEMENT row; segment runs are single-thread both sides | **Confirmed by construction**: this receipt measures the codec level (single thread, both sides), reading 1.53×/1.87×/3.97× wall at the pinned settings |
+| A8 | The census "raw wall" (0.583×) rides wrapper threading; the codec-level parse wall stands ~1.41× | LANE_AGREEMENT row; segment runs are single-thread both sides | **Confirmed by construction + POST-AUDIT (7zippy#118 D5)**: the wrapper half survived (the census cell is single-worker on this receipt's rows too — the strict thread-1 pairing agrees); the printed "3.97×/1.53×/1.87×" reads superseded by this receipt's POST-AUDIT RESTATEMENT above (1.49–3.82× instrument-class; 2.49×/1.18×/1.28× default-build standing) |
 | A9 | The overseer's busy-box relaxation: "ratios survive contention" | duplicate-window probes (`provisional_window.sh`): 6.5–27% share drift on sampled classes, 9–13 points on the clock shares | **REFUTED** (no provisional rows stamped; the quiet-window protocol is the only source) |
 | A10 | NEW (this session): **the instrumentation's own wall cost** — the `enc-attr` build pays +45.7 ms/+52.5% wall per priced@512 rep on `mixed` vs the default binary; it is instruction-heavy (~1.2k Ir/B) but wall-light enough to keep wall rows only on the default build | This receipt's Conditions; the `cargo build` pair probe quoted | Stand as stated; default build unchanged (byte pair 133,109 == 133,109); the instrument stays feature-gated |
 
