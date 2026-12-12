@@ -311,21 +311,21 @@ impl OptimalParser {
         let _opt_guard = crate::enc::attr::OptGuard::start();
         // Book-keep the refresh counters for the symbol the drive just coded
         // (the previous call's decision).
-        if let Some((_, back, coded_pos_state)) = self.last_symbol.take() {
+        if let Some(last_symbol) = self.last_symbol.take() {
             #[cfg(feature = "cadence-train")]
             {
+                let _ = last_symbol;
                 self.train_counter += 1;
                 if self.train_counter >= self.train_threshold {
                     self.train_counter = 0;
                     self.align_counter = 0;
                     self.dist_counter = 0;
-                    for c in &mut self.len_counters {
-                        *c = 0;
-                    }
+                    self.len_counters.fill(0);
                 }
             }
             #[cfg(not(feature = "cadence-train"))]
             {
+                let (_, back, coded_pos_state) = last_symbol;
                 self.len_counters[coded_pos_state] =
                     self.len_counters[coded_pos_state].saturating_sub(1);
                 if back >= REPS as i32 {
