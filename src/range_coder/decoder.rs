@@ -100,6 +100,11 @@ pub struct RangeDecoder<'a> {
     pos: usize,
     range: u32,
     code: u32,
+    /// A normalization pulled a byte at or past `bytes`' end: the padded
+    /// mode serves zeros (the bit stream stays bit-exact for legit walks)
+    /// while the reference decoder refuses the chunk at its next symbol
+    /// boundary. The engine's round-9 tail guard reads this flag.
+    over_read: bool,
 }
 
 impl<'a> RangeDecoder<'a> {
@@ -126,6 +131,7 @@ impl<'a> RangeDecoder<'a> {
             pos: 5,
             range: 0xFFFF_FFFF,
             code,
+            over_read: false,
         })
     }
 
@@ -147,6 +153,13 @@ impl<'a> RangeDecoder<'a> {
         self.range
     }
 
+    /// A normalization already read at or past the stream's end: the
+    /// engine's round-9 tail guard aborts the chunk there (the reference
+    /// decoder's input-exhaustion refusal; see `push_byte`).
+    pub fn over_read(&self) -> bool {
+        self.over_read
+    }
+
     /// A field-for-field snapshot of the coder state so the engine's own
     /// walking core runs on a frame-local copy; [`Self::rebuild`] writes it
     /// back (crate-internal: the walkers are constructed per call).
@@ -164,6 +177,7 @@ impl<'a> RangeDecoder<'a> {
             pos,
             range,
             code,
+            over_read: false,
         }
     }
 
@@ -177,6 +191,9 @@ impl<'a> RangeDecoder<'a> {
         // costs nothing on valid streams and keeps truncation-side behavior
         // identical, while letting the hot path stay branchless.
         let b = self.bytes.get(self.pos).copied().unwrap_or(0);
+        if self.pos >= self.bytes.len() {
+            self.over_read = true;
+        }
         self.pos += 1;
         self.code = (self.code << 8) | b as u32;
         self.range <<= 8;
@@ -823,6 +840,7 @@ mod tests {
                 pos: ra.pos,
                 range: ra.range,
                 code: ra.code,
+                over_read: ra.over_read,
             };
 
             // Normal literal.
