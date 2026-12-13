@@ -721,9 +721,17 @@ impl<'a> RangeDecoder<'a> {
                 options(nostack, readonly, pure)
             );
 
-            // We clamp to the size of the slice because `pos == bytes.len()`
-            // signals that there is nothing more to read.
-            self.pos = pos.min(buf.len());
+            // The write-back keeps the cursor unclamped on purpose: a
+            // normalization that pulled PAST the stream's end leaves
+            // `pos > bytes.len()` visible here, so the engine's tail-zone
+            // dummy projection can refuse the symbol at the reference
+            // decoder's boundary (their `NORMALIZE_CHECK`'s `buf >=
+            // bufLimit` = `DUMMY_INPUT_EOF`) instead of letting the
+            // zero-padded register math carry the walk further. Legit
+            // walks never reach this: the tail-zone gate precedes every
+            // symbol start, and legit pads land only on the r9 flush
+            // paths that already serve zeros by design.
+            self.pos = pos;
 
             result
         }
@@ -818,9 +826,17 @@ impl<'a> RangeDecoder<'a> {
                 options(nostack, readonly, pure)
             );
 
-            // We clamp to the size of the slice because `pos == bytes.len()`
-            // signals that there is nothing more to read.
-            self.pos = pos.min(buf.len());
+            // The write-back keeps the cursor unclamped on purpose: a
+            // normalization that pulled PAST the stream's end leaves
+            // `pos > bytes.len()` visible here, so the engine's tail-zone
+            // dummy projection can refuse the symbol at the reference
+            // decoder's boundary (their `NORMALIZE_CHECK`'s `buf >=
+            // bufLimit` = `DUMMY_INPUT_EOF`) instead of letting the
+            // zero-padded register math carry the walk further. Legit
+            // walks never reach this: the tail-zone gate precedes every
+            // symbol start, and legit pads land only on the r9 flush
+            // paths that already serve zeros by design.
+            self.pos = pos;
 
             result
         }
@@ -1055,8 +1071,8 @@ mod tests {
     }
 
     /// The slice-based decoder serves zero bytes past the stream end (the
-    /// `push_byte` padding); the asm fast path must agree — and clamp its
-    /// `pos` at the slice length where the portable loop keeps counting.
+    /// `push_byte` padding); the asm fast path must agree — and both
+    /// leave their pad-pulled `pos` unclamped so the count stays true.
     #[test]
     fn direct_bits_serve_padded_zeros_past_the_stream_end() {
         // All-zero code, no payload: every pull is a zero byte, so both
@@ -1068,13 +1084,12 @@ mod tests {
         assert_eq!(portable.decode_direct_bits_portable(64), 0);
         assert_eq!(real.code, portable.code);
         assert_eq!(real.range, portable.range);
-        // With the assembly fast path, the write-back clamps `pos` at
-        // `bytes.len()`; without it both paths count on identically.
-        #[cfg(all(
-            feature = "optimization",
-            any(target_arch = "aarch64", target_arch = "x86_64")
-        ))]
-        assert_eq!(real.consumed(), bytes.len());
-        assert!(portable.consumed() >= real.consumed());
+        // The write-back keeps the pad-pulled cursor unclamped on both
+        // paths (the round-13 over-read marker: the engine's tail-zone
+        // probe refuses a symbol whose reads went past the packed end,
+        // the C reference's `NORMALIZE_CHECK`'s `buf >= bufLimit`
+        // boundary), and those counts agree across the two routes.
+        assert_eq!(real.consumed(), portable.consumed());
+        assert!(real.consumed() > bytes.len());
     }
 }
