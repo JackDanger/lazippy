@@ -95,6 +95,12 @@ fn select_loaded(code: u32, bound: u32, mask: u32, p0: u32, p1: u32) -> u32 {
 }
 
 /// Reads LZMA range-coder bits and drives the probability model.
+///
+/// `Copy`: the engine's tail-zone dummy projection runs the probe on a
+/// copy of the walk's coder and reinstalls the original either way (the
+/// C reference's `LzmaDec_TryDummy` runs a const state copy) — every
+/// field packs (`&'a [u8]` shared, registers, a flag).
+#[derive(Clone, Copy)]
 pub struct RangeDecoder<'a> {
     bytes: &'a [u8],
     pos: usize,
@@ -158,6 +164,15 @@ impl<'a> RangeDecoder<'a> {
     /// decoder's input-exhaustion refusal; see `push_byte`).
     pub fn over_read(&self) -> bool {
         self.over_read
+    }
+
+    /// Clear the sticky over-read flag on a probe copy: the engine's
+    /// tail-zone dummy projection runs the probe fresh per symbol (the C
+    /// reference's `LzmaDec_TryDummy` re-runs with fresh local state
+    /// every call — their flag never persists across probes), while the
+    /// walk's own flag stays sticky for its r9 guard.
+    pub fn reset_over_read(&mut self) {
+        self.over_read = false;
     }
 
     /// A field-for-field snapshot of the coder state so the engine's own
